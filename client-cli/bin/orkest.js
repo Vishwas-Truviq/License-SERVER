@@ -35,6 +35,7 @@ function parseFlags(argv) {
 }
 
 function realDocker(args, { input, env } = {}) {
+  const isComposePullOrUp = args[0] === 'compose' && (args.includes('pull') || args.includes('up'));
   return new Promise((resolve) => {
     const child = spawn('docker', args, {
       env: { ...process.env, ...(env || {}) },
@@ -43,8 +44,14 @@ function realDocker(args, { input, env } = {}) {
     });
     let stdout = '';
     let stderr = '';
-    child.stdout.on('data', (c) => { stdout += c; });
-    child.stderr.on('data', (c) => { stderr += c; });
+    child.stdout.on('data', (c) => {
+      stdout += c;
+      if (isComposePullOrUp) process.stdout.write(c);
+    });
+    child.stderr.on('data', (c) => {
+      stderr += c;
+      if (isComposePullOrUp) process.stderr.write(c);
+    });
     child.on('error', (e) => resolve({ code: 127, stdout, stderr: e.message }));
     child.on('close', (code) => resolve({ code, stdout, stderr }));
     child.stdin.on('error', () => {});
@@ -91,13 +98,14 @@ function terminalUi() {
     },
     secret: (q) =>
       new Promise((resolve) => {
-        const out = rl.output;
+        const label = String(q || 'Secret value:').trim().replace(/:$/, '');
+        // Print on its own flushed line so Windows PowerShell 5.1 ConPTY never hides the prompt before masking input.
+        console.log(`\n${label} (input hidden while typing/pasting — press Enter when done):`);
         const orig = rl._writeToOutput;
-        process.stdout.write(q);
         rl._writeToOutput = () => {};
         rl.question('', (a) => {
           rl._writeToOutput = orig;
-          out.write('\n');
+          console.log('[received]');
           resolve(a);
         });
       }),
