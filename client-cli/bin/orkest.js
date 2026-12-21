@@ -4,23 +4,17 @@
  * Standalone Orkest-AI CLI (`@truviq/orkest`).
  *
  * Wraps `Manager` with baked-in default License Server URL and public verification key so
- * business clients never clone the source repo or manage `.pem` files:
- *
- *   orkest install   — preflight check, redeem access code, pull signed images, start Studio, open browser
- *   orkest open      — fetch a fresh one-time PersonProof link from running Studio and open the browser
- *   orkest start     — unseal OpenBao (if needed) and open Studio
- *   orkest status    — show installation and container health
- *   orkest unseal    — unseal OpenBao with your saved keys
- *   orkest update    — pull and apply a newer release
- *   orkest backup    — create a backup archive
- *   orkest restore   — restore from a backup archive
+ * business clients never clone the source repo or manage `.pem` files.
  */
 const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
 const { Manager, DEFAULT_SERVER_URL, DEFAULT_PUBLIC_KEY_FILE } = require('../index.js');
+
+const VERSION = '0.1.0';
 
 function parseFlags(argv) {
   const flags = {};
@@ -30,6 +24,7 @@ function parseFlags(argv) {
     if (a.startsWith('--')) {
       const eq = a.indexOf('=');
       if (eq > 0) flags[a.slice(2, eq)] = a.slice(eq + 1);
+      else if (a === '--yes' || a === '-y') flags.yes = true;
       else if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) flags[a.slice(2)] = argv[++i];
       else flags[a.slice(2)] = true;
     } else {
@@ -39,52 +34,74 @@ function parseFlags(argv) {
   return { cmd: rest[0] || 'help', args: rest.slice(1), flags };
 }
 
-function makeUi() {
-  const ask = (prompt, secret = false) =>
-    new Promise((resolve) => {
-      if (!process.stdin.isTTY) {
-        const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-        rl.question(prompt, (ans) => { rl.close(); resolve(ans); });
-        return;
-      }
-      if (!secret) {
-        const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-        rl.question(prompt, (ans) => { rl.close(); resolve(ans); });
-        return;
-      }
-      process.stdout.write(prompt);
-      let buf = '';
-      process.stdin.setRawMode(true);
-      process.stdin.resume();
-      process.stdin.setEncoding('utf8');
-      const onData = (ch) => {
-        if (ch === '\r' || ch === '\n' || ch === '\u0004') {
-          process.stdin.setRawMode(false);
-          process.stdin.pause();
-          process.stdin.removeListener('data', onData);
-          process.stdout.write('\n');
-          resolve(buf);
-        } else if (ch === '\u0003') {
-          process.stdout.write('\n');
-          process.exit(130);
-        } else if (ch === '\u007f' || ch === '\b') {
-          if (buf.length > 0) buf = buf.slice(0, -1);
-        } else {
-          buf += ch;
-        }
-      };
-      process.stdin.on('data', onData);
+function realDocker(args, { input, env } = {}) {
+  return new Promise((resolve) => {
+    const child = spawn('docker', args, {
+      env: { ...process.env, ...(env || {}) },
+      shell: false,
+      stdio: ['pipe', 'pipe', 'pipe'],
     });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (c) => { stdout += c; });
+    child.stderr.on('data', (c) => { stderr += c; });
+    child.on('error', (e) => resolve({ code: 127, stdout, stderr: e.message }));
+    child.on('close', (code) => resolve({ code, stdout, stderr }));
+    child.stdin.on('error', () => {});
+    child.stdin.end(input || '');
+  });
+}
 
+const realNet = {
+  async postJson(url, body) {
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return { status: r.status, body: await r.json().catch(() => null) };
+  },
+  async getStatus(url) {
+    const r = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    return r.status;
+  },
+  portFree: (port, host) =>
+    new Promise((resolve) => {
+      const s = net.createServer();
+      s.once('error', () => resolve(false));
+      s.listen(port, host, () => s.close(() => resolve(true)));
+    }),
+};
+
+function terminalUi() {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  const question = (q) => new Promise((r) => rl.question(q, r));
   return {
-    say: (text) => console.log(text),
-    ask: (prompt, def = '') => ask(def ? `${prompt} [${def}]: ` : `${prompt}: `).then((v) => v.trim() || def),
-    secret: (prompt) => ask(prompt, true),
-    confirm: async (prompt, def = true) => {
-      const ans = (await ask(`${prompt} (${def ? 'Y/n' : 'y/N'}): `)).trim().toLowerCase();
-      if (!ans) return def;
-      return ans === 'y' || ans === 'yes';
+    say: (t) => console.log(t),
+    ask: async (q, { default: d = '', choices } = {}) => {
+      for (;;) {
+        const a = (await question(`${q}${d ? ` [${d}]` : ''}: `)).trim() || d;
+        if (!choices || choices.includes(a)) return a;
+        console.log(`Please answer one of: ${choices.join(', ')}`);
+      }
     },
+    confirm: async (q, d = false) => {
+      const a = (await question(`${q} [${d ? 'Y/n' : 'y/N'}]: `)).trim().toLowerCase();
+      return a ? a.startsWith('y') : d;
+    },
+    secret: (q) =>
+      new Promise((resolve) => {
+        const out = rl.output;
+        const orig = rl._writeToOutput;
+        process.stdout.write(q);
+        rl._writeToOutput = () => {};
+        rl.question('', (a) => {
+          rl._writeToOutput = orig;
+          out.write('\n');
+          resolve(a);
+        });
+      }),
+    close: () => rl.close(),
   };
 }
 
@@ -144,14 +161,14 @@ function printHelp() {
     'Orkest-AI CLI (@truviq/orkest)',
     '',
     'Usage:',
-    '  orkest install [--dir <folder>] [--server <url>] [--server-key <pem>]',
+    '  orkest install [--dir <folder>] [--server <url>] [--server-key <pem>] [--yes]',
     '  orkest open    [--dir <folder>]',
     '  orkest start   [--dir <folder>]',
     '  orkest status  [--dir <folder>]',
     '  orkest unseal  [--dir <folder>]',
     '  orkest update  [--dir <folder>]',
-    '  orkest backup  [--dir <folder>] [--out <file>]',
-    '  orkest restore [--dir <folder>] [--in <file>]',
+    '  orkest backup  [--dir <folder>] [--to <folder>]',
+    '  orkest restore [--dir <folder>] [--from <folder>]',
     '  orkest check',
   ].join('\n'));
 }
@@ -164,97 +181,94 @@ async function main() {
   }
 
   const installDir = path.resolve(flags.dir || process.env.ORKEST_DIR || path.join(os.homedir(), 'Orkest-AI'));
-  const serverUrl = flags.server || process.env.ORKEST_SERVER_URL || DEFAULT_SERVER_URL;
-  const serverKeyFile = flags['server-key'] || process.env.ORKEST_SERVER_KEY || DEFAULT_PUBLIC_KEY_FILE;
-  const ui = makeUi();
+  const serverUrl = (flags.server || process.env.ORKEST_SERVER_URL || DEFAULT_SERVER_URL).replace(/\/$/, '');
+  const serverKeyFile = flags['server-key'] || process.env.ORKEST_SERVER_KEY_FILE || DEFAULT_PUBLIC_KEY_FILE;
+  const serverKeyPem = fs.existsSync(serverKeyFile) ? fs.readFileSync(serverKeyFile, 'utf8') : null;
+  const ui = terminalUi();
 
-  const manager = new Manager({ dir: installDir, ui });
-
-  if (cmd === 'check') {
-    const checks = manager.check();
-    let ok = true;
-    for (const c of checks) {
-      console.log(`  ${c.ok ? 'OK  ' : 'FAIL'}   ${c.name}: ${c.detail}`);
-      if (!c.ok) ok = false;
-    }
-    if (!ok) process.exitCode = 1;
-    return;
-  }
-
-  if (cmd === 'open') {
-    const link = showOpenLink(installDir, ui);
-    if (!link) process.exitCode = 1;
-    return;
-  }
-
-  if (cmd === 'start') {
-    await manager.unseal();
-    showOpenLink(installDir, ui);
-    return;
-  }
-
-  if (cmd === 'install') {
-    ui.say('\nOrkest-AI Studio Installer');
-    ui.say(`Install folder: ${installDir}\n`);
-
-    const checks = manager.check();
-    const failed = checks.filter((c) => !c.ok);
-    if (failed.length) {
-      for (const c of failed) ui.say(`  FAIL   ${c.name}: ${c.detail}`);
-      throw new Error('Preflight check failed. Please start Docker Desktop and try again.');
-    }
-    ui.say('  OK     Docker and system requirements ready.');
-
-    if (!fs.existsSync(serverKeyFile)) {
-      throw new Error(`Verification public key not found: ${serverKeyFile}`);
-    }
-    const serverKey = fs.readFileSync(serverKeyFile, 'utf8');
-    const code = typeof flags.code === 'string'
-      ? flags.code.trim()
-      : (await ui.secret('Enter your Orkest-AI access code: ')).trim();
-    if (!code) throw new Error('Access code is required.');
-
-    await manager.install({
-      server: serverUrl,
-      serverKey,
-      code,
-      confirm: async (summary) => {
-        ui.say(`\nVerified release: ${summary}`);
-        return true;
-      },
+  try {
+    const manager = new Manager({
+      dir: installDir,
+      docker: realDocker,
+      net: realNet,
+      ui,
+      serverUrl,
+      serverKeyPem,
+      managerVersion: VERSION,
     });
-    showOpenLink(installDir, ui);
-    return;
-  }
 
-  if (cmd === 'status') {
-    const res = await manager.status();
-    console.log(typeof res === 'string' ? res : JSON.stringify(res, null, 2));
-    return;
-  }
+    if (cmd === 'check') {
+      const r = await manager.check();
+      manager.printChecks(r);
+      if (!r.ok) process.exitCode = 1;
+      return;
+    }
 
-  if (cmd === 'unseal') {
-    await manager.unseal();
-    return;
-  }
+    if (cmd === 'open') {
+      const link = showOpenLink(installDir, ui);
+      if (!link) process.exitCode = 1;
+      return;
+    }
 
-  if (cmd === 'update') {
-    await manager.update({ server: serverUrl, serverKey: fs.readFileSync(serverKeyFile, 'utf8') });
-    return;
-  }
+    if (cmd === 'start') {
+      await manager.unseal();
+      showOpenLink(installDir, ui);
+      return;
+    }
 
-  if (cmd === 'backup') {
-    await manager.backup({ out: flags.out });
-    return;
-  }
+    if (cmd === 'install') {
+      ui.say('\nOrkest-AI Studio Installer');
+      ui.say(`Install folder: ${installDir}\n`);
+      if (!serverKeyPem) {
+        throw new Error(`Verification public key not found: ${serverKeyFile}`);
+      }
+      await manager.install({
+        code: typeof flags.code === 'string' ? flags.code.trim() : undefined,
+        assumeYes: !!flags.yes,
+        firstUser: typeof flags['first-user'] === 'string' ? flags['first-user'] : undefined,
+      });
+      showOpenLink(installDir, ui);
+      return;
+    }
 
-  if (cmd === 'restore') {
-    await manager.restore({ file: flags.in });
-    return;
-  }
+    if (cmd === 'status') {
+      await manager.status();
+      return;
+    }
 
-  printHelp();
-  process.exitCode = 1;
+    if (cmd === 'unseal') {
+      await manager.unseal();
+      return;
+    }
+
+    if (cmd === 'update') {
+      await manager.update({
+        code: typeof flags.code === 'string' ? flags.code.trim() : undefined,
+        assumeYes: !!flags.yes,
+      });
+      return;
+    }
+
+    if (cmd === 'backup') {
+      await manager.backup({
+        to: flags.to,
+        includeSecrets: !!flags['include-secrets'],
+        assumeYes: !!flags.yes,
+      });
+      return;
+    }
+
+    if (cmd === 'restore') {
+      if (!flags.from) throw new Error('--from <backup folder> is needed.');
+      await manager.restore({ from: flags.from, assumeYes: !!flags.yes });
+      return;
+    }
+
+    printHelp();
+    process.exitCode = 1;
+  } finally {
+    ui.close();
+  }
 }
 
 if (require.main === module) {
