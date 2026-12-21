@@ -1,24 +1,21 @@
-# Render Blueprint for Orkest-AI License Server + Private OCI Registry (pilot)
-# NOTE: Both services require a PAID Starter tier because free tier forbids persistent disks.
-# Upload secret files manually in Render Dashboard -> Secret Files (never commit keys!).
+# Free-tier Render Web Services (pilot/demo — NO persistent disks required).
+# - orkest-license-server: stores ephemeral pull secrets & audit log in /tmp/orkest-access
+#   (Access Board's real database stays safely in Supabase Postgres).
+# - orkest-registry: stores Docker image layers in Cloudflare R2 (10 GB free, S3-compatible).
+# Create these as individual Web Services in Render (or apply this Blueprint without disks).
 services:
   - type: web
     name: orkest-license-server
     runtime: docker
     rootDir: license-server
     dockerfilePath: ./Dockerfile
-    plan: starter
-    numInstances: 1
+    plan: free
     healthCheckPath: /healthz
-    disk:
-      name: orkest-access-data
-      mountPath: /var/data/orkest-access
-      sizeGB: 1
     envVars:
       - key: ORKEST_BIND
         value: "0.0.0.0"
       - key: ORKEST_ACCESS_DATA_DIR
-        value: /var/data/orkest-access
+        value: /tmp/orkest-access
       - key: ORKEST_RELEASES_DIR
         value: /app/licensing/releases
       - key: ORKEST_EDITIONS_DIR
@@ -34,33 +31,25 @@ services:
       - key: ORKEST_TRUST_PROXY
         value: "true"
       - key: ORKEST_ACCESS_PEPPER
-        sync: false # Paste contents of C:\Users\DELL\orkest-vendor-keys\pepper.txt
+        sync: false
       - key: ORKEST_ADMIN_TOKEN
-        sync: false # Paste contents of C:\Users\DELL\orkest-vendor-keys\admin-token.txt
+        sync: false
       - key: ORKEST_REGISTRY_HOST
-        sync: false # e.g. orkest-registry.onrender.com (NO https://)
+        sync: false
       - key: ORKEST_ACCESS_BOARD_URL
-        sync: false # e.g. https://orkest-access-board-api.onrender.com
+        sync: false
       - key: ORKEST_ACCESS_BOARD_TOKEN
-        sync: false # Paste fresh board-token.txt (same value as Board API DISTRIBUTION_SERVICE_TOKEN)
+        sync: false
 
   - type: web
     name: orkest-registry
     runtime: docker
     rootDir: registry
     dockerfilePath: ./Dockerfile
-    plan: starter
-    numInstances: 1
-    # Omit healthCheckPath: /v2/ returns 401 when auth is enabled; Render verifies TCP readiness.
-    disk:
-      name: orkest-registry-data
-      mountPath: /var/lib/registry
-      sizeGB: 20
+    plan: free
     envVars:
       - key: REGISTRY_MODE
-        value: pull # Set to "push" ONLY during image push windows, then switch back to "pull"
-      - key: REGISTRY_STORAGE_DIR
-        value: /var/lib/registry
+        value: push
       - key: REGISTRY_JWKS_FILE
         value: /etc/secrets/jwks.json
       - key: REGISTRY_HTPASSWD_FILE
@@ -69,7 +58,15 @@ services:
         value: orkest-access
       - key: REGISTRY_HTTP_SECRET
         generateValue: true
+      - key: R2_ENDPOINT
+        sync: false
+      - key: R2_BUCKET
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
       - key: LICENSE_SERVER_URL
-        sync: false # e.g. https://orkest-license-server.onrender.com
+        sync: false
       - key: REGISTRY_SERVICE
-        sync: false # Exact hostname matching ORKEST_REGISTRY_HOST (no https://)
+        sync: false

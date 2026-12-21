@@ -3,7 +3,6 @@ set -eu
 
 PORT_VALUE="${PORT:-5000}"
 MODE="${REGISTRY_MODE:-pull}"
-STORAGE_DIR="${REGISTRY_STORAGE_DIR:-/var/lib/registry}"
 CONFIG="/tmp/orkest-registry-config.yml"
 
 if [ -z "${REGISTRY_HTTP_SECRET:-}" ]; then
@@ -11,18 +10,49 @@ if [ -z "${REGISTRY_HTTP_SECRET:-}" ]; then
   exit 1
 fi
 
-mkdir -p "$STORAGE_DIR"
-
 cat > "$CONFIG" <<EOF
 version: 0.1
 log:
   level: info
   formatter: text
+EOF
+
+if [ -n "${R2_BUCKET:-}" ]; then
+  : "${R2_ENDPOINT:?R2_ENDPOINT must be set (e.g. https://<account-id>.r2.cloudflarestorage.com)}"
+  : "${R2_ACCESS_KEY_ID:?R2_ACCESS_KEY_ID must be set}"
+  : "${R2_SECRET_ACCESS_KEY:?R2_SECRET_ACCESS_KEY must be set}"
+  cat >> "$CONFIG" <<EOF
+storage:
+  cache:
+    blobdescriptor: inmemory
+  s3:
+    accesskey: "${R2_ACCESS_KEY_ID}"
+    secretkey: "${R2_SECRET_ACCESS_KEY}"
+    region: "auto"
+    regionendpoint: "${R2_ENDPOINT}"
+    bucket: "${R2_BUCKET}"
+    forcepathstyle: true
+    v4auth: true
+    chunksize: 10485760
+    rootdirectory: /docker/registry
+  delete:
+    enabled: false
+EOF
+  echo "Registry storage: Cloudflare R2 bucket '${R2_BUCKET}'"
+else
+  STORAGE_DIR="${REGISTRY_STORAGE_DIR:-/var/lib/registry}"
+  mkdir -p "$STORAGE_DIR"
+  cat >> "$CONFIG" <<EOF
 storage:
   filesystem:
     rootdirectory: ${STORAGE_DIR}
   delete:
     enabled: false
+EOF
+  echo "Registry storage: local filesystem '${STORAGE_DIR}'"
+fi
+
+cat >> "$CONFIG" <<EOF
 http:
   addr: :${PORT_VALUE}
   secret: "${REGISTRY_HTTP_SECRET}"
