@@ -67,6 +67,7 @@ services:
       - /data/orkest-secrets/htpasswd:/etc/secrets/htpasswd:ro
       - /data/orkest-registry:/var/lib/registry
     networks:
+      - default
       - vendor-internal
 
   # On-demand image builder (internal network only, never exposed publicly).
@@ -89,6 +90,7 @@ services:
       - /data/orkest-releases:/var/data/orkest-releases
       - /data/orkest-secrets/signing-public.pem:/secrets/signing-public.pem:ro
     networks:
+      - default
       - vendor-internal
 
 networks:
