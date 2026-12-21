@@ -95,8 +95,12 @@ auth:
 EOF
     echo "Starting registry in PUSH (operator htpasswd) mode — switch back to REGISTRY_MODE=pull after pushing!"
     ;;
+  local-push)
+    # Loopback-only internal push registry (127.0.0.1:5001). Never publish this port externally.
+    echo "Starting registry in LOCAL-PUSH (loopback-only, no external exposure) mode."
+    ;;
   *)
-    echo "ERROR: REGISTRY_MODE must be 'pull' or 'push' (got '$MODE')." >&2
+    echo "ERROR: REGISTRY_MODE must be 'pull', 'push', or 'local-push' (got '$MODE')." >&2
     exit 1
     ;;
 esac

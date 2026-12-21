@@ -57,7 +57,7 @@ services:
     env_file:
       - /data/orkest-secrets/reg.env
     environment:
-      REGISTRY_MODE: push
+      REGISTRY_MODE: local-push
       REGISTRY_HTTP_ADDR: 0.0.0.0:5000
       REGISTRY_STORAGE_DIR: /var/lib/registry
     ports:
@@ -87,6 +87,7 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - /data/orkest-src:/src/Orkest_AI-Test:ro
+      - /data/orkest-releases:/src/Orkest_AI-Test/licensing/releases
       - /data/orkest-releases:/var/data/orkest-releases
       - /data/orkest-secrets/signing-public.pem:/secrets/signing-public.pem:ro
     networks:

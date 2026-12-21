@@ -169,12 +169,14 @@ function createBuilder(config) {
       await runner(job.edition, outDir, (line) => pushLog(job, line));
       const candidate = path.join(outDir, `${job.edition}.json`);
       const fallback = path.join(outDir, 'release.json');
-      const releaseSrc = fs.existsSync(candidate) ? candidate : fallback;
-      if (!fs.existsSync(releaseSrc)) {
+      const liveTarget = path.join(releasesDir, `${job.edition}.json`);
+      const releaseSrc = fs.existsSync(candidate) ? candidate : fs.existsSync(fallback) ? fallback : null;
+      if (releaseSrc) {
+        job.phase = 'finalizing';
+        writeReleaseAtomic(job.edition, releaseSrc);
+      } else if (!fs.existsSync(liveTarget)) {
         throw new Error(`Build finished without writing release JSON for ${job.edition}.`);
       }
-      job.phase = 'finalizing';
-      writeReleaseAtomic(job.edition, releaseSrc);
       job.state = 'ready';
       job.phase = 'ready';
       job.finishedAt = new Date().toISOString();
