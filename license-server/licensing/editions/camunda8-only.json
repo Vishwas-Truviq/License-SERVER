@@ -1,0 +1,108 @@
+{
+  "id": "camunda8-only",
+  "title": "Orkest AI for Camunda 8",
+  "selectModules": [
+    "camunda.new-application.v8"
+  ],
+  "forbidden": [
+    "temporal",
+    "kogito",
+    "pega"
+  ],
+  "expectedEngines": [
+    "camunda8"
+  ],
+  "note": "Runtime dependencies for generated apps (Camunda 8 Run) are not defined as services yet.",
+  "context": {
+    "apps": [
+      "modules/core/studio-shell"
+    ],
+    "files": [
+      "package.json",
+      "package-lock.json",
+      ".nvmrc",
+      ".python-version",
+      "pyproject.toml"
+    ],
+    "folders": [
+      "configuration"
+    ]
+  },
+  "services": [
+    {
+      "id": "studio",
+      "kind": "app",
+      "source": "private",
+      "image": "orkest/studio-camunda8-only",
+      "volumes": [
+        {
+          "name": "orkest-projects",
+          "target": "/data/projects"
+        },
+        {
+          "name": "orkest-studio-home",
+          "target": "/home/studio/.orkest-studio"
+        }
+      ],
+      "env": {
+        "ORKEST_ENV": "prod"
+      },
+      "hardening": {
+        "readOnlyRoot": true,
+        "dropAllCapabilities": true,
+        "noNewPrivileges": true
+      }
+    },
+    {
+      "id": "agent",
+      "kind": "app",
+      "source": "private",
+      "image": "orkest/agent-camunda8-only",
+      "settings": [
+        "MODEL_API_KEY"
+      ],
+      "volumes": [
+        {
+          "name": "orkest-projects",
+          "target": "/data/projects"
+        }
+      ],
+      "env": {
+        "HTTPS_PROXY": "http://egress-proxy:3128"
+      },
+      "dependsOn": [
+        "egress-proxy"
+      ],
+      "internalOnly": true,
+      "hardening": {
+        "readOnlyRoot": true,
+        "dropAllCapabilities": true,
+        "noNewPrivileges": true
+      }
+    },
+    {
+      "id": "egress-proxy",
+      "kind": "app",
+      "source": "private",
+      "image": "orkest/egress-proxy",
+      "env": {
+        "ORKEST_ALLOWLIST": "api.anthropic.com,registry.npmjs.org,pypi.org,files.pythonhosted.org"
+      },
+      "hardening": {
+        "readOnlyRoot": true,
+        "dropAllCapabilities": true,
+        "noNewPrivileges": true
+      }
+    }
+  ],
+  "settings": [
+    {
+      "key": "MODEL_API_KEY",
+      "label": "Your AI model provider key",
+      "secret": true,
+      "required": true,
+      "service": "agent",
+      "help": "Stays on this computer. Truviq never receives it."
+    }
+  ]
+}

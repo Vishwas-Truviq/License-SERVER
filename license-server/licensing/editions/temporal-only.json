@@ -1,0 +1,139 @@
+{
+  "id": "temporal-only",
+  "title": "Orkest AI for Temporal",
+  "selectModules": [
+    "temporal.new-application"
+  ],
+  "note": "Fixed edition. The image digests are filled in by the release step; the values below are the DUMMY placeholders used by tests.",
+  "services": [
+    {
+      "id": "studio",
+      "kind": "app",
+      "source": "private",
+      "image": "orkest/studio-temporal-only",
+      "volumes": [
+        {
+          "name": "orkest-projects",
+          "target": "/data/projects"
+        },
+        {
+          "name": "orkest-studio-home",
+          "target": "/home/studio/.orkest-studio"
+        }
+      ],
+      "env": {
+        "ORKEST_ENV": "prod",
+        "TEMPORAL_ADDRESS": "${TEMPORAL_ADDRESS}"
+      },
+      "dependsOn": [
+        "temporal"
+      ],
+      "hardening": {
+        "readOnlyRoot": true,
+        "dropAllCapabilities": true,
+        "noNewPrivileges": true
+      }
+    },
+    {
+      "id": "agent",
+      "kind": "app",
+      "source": "private",
+      "image": "orkest/agent-temporal-only",
+      "settings": [
+        "MODEL_API_KEY"
+      ],
+      "volumes": [
+        {
+          "name": "orkest-projects",
+          "target": "/data/projects"
+        }
+      ],
+      "env": {
+        "HTTPS_PROXY": "http://egress-proxy:3128"
+      },
+      "dependsOn": [
+        "egress-proxy"
+      ],
+      "internalOnly": true,
+      "hardening": {
+        "readOnlyRoot": true,
+        "dropAllCapabilities": true,
+        "noNewPrivileges": true
+      }
+    },
+    {
+      "id": "egress-proxy",
+      "kind": "app",
+      "source": "private",
+      "image": "orkest/egress-proxy",
+      "env": {
+        "ORKEST_ALLOWLIST": "api.anthropic.com,registry.npmjs.org,pypi.org,files.pythonhosted.org"
+      },
+      "hardening": {
+        "readOnlyRoot": true,
+        "dropAllCapabilities": true,
+        "noNewPrivileges": true
+      }
+    },
+    {
+      "id": "temporal",
+      "kind": "dependency",
+      "source": "public",
+      "image": "temporalio/temporal",
+      "connectExisting": true,
+      "ports": [
+        {
+          "container": 7233,
+          "host": 7233,
+          "bind": "127.0.0.1"
+        }
+      ],
+      "volumes": [
+        {
+          "name": "temporal-data",
+          "target": "/home/temporal/data"
+        }
+      ],
+      "connect": {
+        "env": "TEMPORAL_ADDRESS",
+        "label": "Address of your existing Temporal server (host:port)",
+        "internalValue": "temporal:7233",
+        "example": "temporal.mycompany.net:7233"
+      }
+    }
+  ],
+  "settings": [
+    {
+      "key": "MODEL_API_KEY",
+      "label": "Your AI model provider key",
+      "secret": true,
+      "required": true,
+      "service": "agent",
+      "help": "Stays on this computer. Truviq never receives it."
+    }
+  ],
+  "forbidden": [
+    "camunda",
+    "kogito",
+    "pega",
+    "zeebe"
+  ],
+  "context": {
+    "apps": [
+      "modules/core/studio-shell"
+    ],
+    "files": [
+      "package.json",
+      "package-lock.json",
+      ".nvmrc",
+      ".python-version",
+      "pyproject.toml"
+    ],
+    "folders": [
+      "configuration"
+    ]
+  },
+  "expectedEngines": [
+    "temporal"
+  ]
+}

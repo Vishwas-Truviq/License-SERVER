@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "id": "provider.auth.entra",
+  "kind": "auth",
+  "version": "0.1.0",
+  "title": "Microsoft Entra ID",
+  "profile": {
+    "qualification": "placeholder",
+    "customerSelectable": false,
+    "implemented": false,
+    "hosting": "operator-provided",
+    "requiredConfig": [
+      "tenantId",
+      "clientId"
+    ],
+    "readiness": "None: there is no adapter code (no server/api.ts), so nothing can be started or checked.",
+    "persistence": "Not applicable: no adapter.",
+    "supportedOperations": [],
+    "unsupportedOperations": [
+      "every operation: no adapter exists"
+    ],
+    "evidence": "None. Not tested against any service.",
+    "gaps": [
+      "Placeholder: no adapter code. Microsoft Entra ID is not supported; use Keycloak (or, after qualification, generic OIDC)."
+    ]
+  }
+}

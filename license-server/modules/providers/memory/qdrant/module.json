@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "id": "provider.memory.qdrant",
+  "kind": "memory",
+  "version": "0.1.0",
+  "title": "Qdrant",
+  "profile": {
+    "qualification": "placeholder",
+    "customerSelectable": false,
+    "implemented": false,
+    "hosting": "operator-provided",
+    "requiredConfig": [
+      "ORKEST_MEMORY_QDRANT_URL",
+      "ORKEST_MEMORY_QDRANT_COLLECTION"
+    ],
+    "readiness": "None: there is no adapter code (no server/api.ts), so nothing can be started or checked.",
+    "persistence": "Not applicable: no adapter.",
+    "supportedOperations": [],
+    "unsupportedOperations": [
+      "every operation: no adapter exists"
+    ],
+    "evidence": "None. Not tested against any service.",
+    "gaps": [
+      "Placeholder module: no adapter of its own. Qdrant is reachable only as a back end of the local memory adapter (not live verified)."
+    ]
+  }
+}

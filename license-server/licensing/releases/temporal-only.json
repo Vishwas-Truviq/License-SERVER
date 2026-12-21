@@ -1,0 +1,12 @@
+{
+  "edition": "temporal-only",
+  "version": "0.1.0",
+  "note": "DUMMY release used by tests and the local rehearsal: the digests are not real images. The release step replaces this file with the digests of the images it built and signed.",
+  "modules": ["app-kit", "common-core", "security-core", "studio-core", "temporal.technology", "temporal.new-application"],
+  "services": {
+    "studio": { "tag": "0.1.0", "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111" },
+    "agent": { "tag": "0.1.0", "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222" },
+    "egress-proxy": { "tag": "0.1.0", "digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333" },
+    "temporal": { "tag": "1.29.0", "digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444" }
+  }
+}

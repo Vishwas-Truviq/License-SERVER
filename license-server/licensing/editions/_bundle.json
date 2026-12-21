@@ -1,0 +1,23 @@
+{
+  "note": "Shared by every edition (the files whose name starts with an underscore are not editions). The access server adds these services to each fixed edition (contract/bundle.js). Images from other projects are listed with their registry; the release step pins each by digest, and may instead mirror them into the Truviq registry (then switch their source to private).",
+  "params": {
+    "realm": "orkest",
+    "clientId": "orkest-studio",
+    "audience": "orkest-api",
+    "adminRole": "orkest-admin",
+    "developerRole": "orkest-developer",
+    "roleClaim": "orkest_roles",
+    "callbackPath": "/auth/callback",
+    "studioPort": 4100,
+    "keycloakPort": 18080,
+    "openbaoUser": "100:1000",
+    "keyShares": 3,
+    "keyThreshold": 2
+  },
+  "images": {
+    "postgres": { "source": "public", "host": "docker.io", "image": "library/postgres" },
+    "keycloak": { "source": "public", "host": "quay.io", "image": "keycloak/keycloak" },
+    "openbao": { "source": "public", "host": "ghcr.io", "image": "openbao/openbao" },
+    "tools": { "source": "private", "image": "orkest/bundle-tools" }
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "id": "provider.auth.oidc-generic",
+  "kind": "auth",
+  "version": "0.1.0",
+  "title": "Generic OAuth2 / OIDC",
+  "profile": {
+    "qualification": "unqualified",
+    "customerSelectable": false,
+    "implemented": true,
+    "hosting": "operator-provided",
+    "requiredConfig": [
+      "configuration/auth.json: issuer, clientId, audience, roleClaim, adminRole, developerRole; optional caFile",
+      "a reachable OIDC issuer with discovery and JWKS"
+    ],
+    "readiness": "Same shared sign-in service as Keycloak: refused until the issuer is configured and reachable.",
+    "persistence": "The identity provider owns users and sessions; Studio keeps sessions in process memory.",
+    "supportedOperations": [
+      "OIDC sign-in with PKCE",
+      "role mapping from the configured role claim",
+      "logout",
+      "session expiry and token refresh"
+    ],
+    "unsupportedOperations": [
+      "people administration (account administration stays with the identity provider)",
+      "sign-in protection settings",
+      "the bundled bootstrap (no bundled identity service is started for it)"
+    ],
+    "evidence": "It reuses the same core service that is tested against the in-repo fake Keycloak. No managed-provider fixture outside the source tree has been run against it.",
+    "gaps": [
+      "Not qualified: item 07 requires a separate managed-provider fixture (sign-in, role mapping, logout, outage and recovery) before it is advertised.",
+      "config.schema.json lists issuerUrl and clientId only; the code reads the same keys as Keycloak's auth.json."
+    ]
+  }
+}

@@ -1,0 +1,10 @@
+# Never commit private keys, tokens, credentials, or local state
+*.pem
+*.key
+*.txt
+*.env
+.env*
+htpasswd
+jwks.json
+data/
+node_modules/

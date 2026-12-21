@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "id": "provider.auth.keycloak",
+  "kind": "auth",
+  "version": "0.1.0",
+  "title": "Keycloak",
+  "default": true,
+  "profile": {
+    "qualification": "default",
+    "customerSelectable": true,
+    "implemented": true,
+    "hosting": "bundled",
+    "requiredConfig": [
+      "configuration/auth.json (or the generated auth.local.json): issuer, clientId, audience, roleClaim, adminRole, developerRole; optional caFile",
+      "reachable Keycloak realm with a JWKS endpoint",
+      "Keycloak admin credentials for people administration"
+    ],
+    "readiness": "Sign-in is refused until the issuer is configured and reachable (reachability is cached for reachabilityCacheSeconds); GET /api/health and the Studio doctor report it.",
+    "persistence": "Keycloak keeps users, roles and sessions in its own PostgreSQL volume. Studio keeps sessions in process memory: a Studio restart signs everyone out.",
+    "supportedOperations": [
+      "OIDC sign-in with PKCE",
+      "role mapping from the configured role claim to admin/developer",
+      "logout",
+      "session idle and absolute expiry, token refresh",
+      "people administration (list, invite, change role, disable, enable, delete, resend invite) through the Keycloak admin API",
+      "people administration (list, invite, change role, disable) through the Keycloak admin API",
+      "sign-in protection settings"
+    ],
+    "unsupportedOperations": [
+      "backup, restore and upgrade of the Keycloak database (the operator's)",
+      "realm design beyond the bundled import"
+    ],
+    "evidence": "Studio vitest against server/test/fake-keycloak.ts (auth-login, auth-config, login-protection). Never run against a live Keycloak in this evidence set.",
+    "gaps": [
+      "config.schema.json lists url, realm and clientId, which is not what configuration/auth.json and the code read (issuer, clientId, audience, roleClaim, ...). The schema is stale.",
+      "Live Keycloak sign-in through the installed paid product is item 02 and is not verified here."
+    ]
+  }
+}

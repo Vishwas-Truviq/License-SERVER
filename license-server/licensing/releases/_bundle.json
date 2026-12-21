@@ -1,0 +1,11 @@
+{
+  "note": "DUMMY release of the bundle's services, shared by every edition's release: the digests are not real images. The release step replaces them with the digests of the images it pinned (and built, for the tools image).",
+  "services": {
+    "postgres": { "tag": "17-alpine", "digest": "sha256:5555555555555555555555555555555555555555555555555555555555555555" },
+    "keycloak": { "tag": "26.3", "digest": "sha256:6666666666666666666666666666666666666666666666666666666666666666" },
+    "openbao": { "tag": "2.7.3", "digest": "sha256:7777777777777777777777777777777777777777777777777777777777777777" },
+    "openbao-ctl": { "tag": "2.7.3", "digest": "sha256:7777777777777777777777777777777777777777777777777777777777777777" },
+    "edge": { "tag": "0.1.0", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+    "bundle-init": { "tag": "0.1.0", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+  }
+}

@@ -1,0 +1,143 @@
+{
+  "id": "full",
+  "title": "Orkest AI: everything",
+  "selectModules": [
+    "*"
+  ],
+  "forbidden": [],
+  "expectedEngines": [
+    "camunda8",
+    "camunda7",
+    "pega-camunda8",
+    "pega-camunda7",
+    "migration",
+    "kogito",
+    "temporal"
+  ],
+  "note": "Every module. Not for sale as a pack; the master build.",
+  "context": {
+    "apps": [
+      "modules/core/studio-shell"
+    ],
+    "files": [
+      "package.json",
+      "package-lock.json",
+      ".nvmrc",
+      ".python-version",
+      "pyproject.toml"
+    ],
+    "folders": [
+      "configuration"
+    ]
+  },
+  "services": [
+    {
+      "id": "studio",
+      "kind": "app",
+      "source": "private",
+      "image": "orkest/studio-full",
+      "volumes": [
+        {
+          "name": "orkest-projects",
+          "target": "/data/projects"
+        },
+        {
+          "name": "orkest-studio-home",
+          "target": "/home/studio/.orkest-studio"
+        }
+      ],
+      "env": {
+        "ORKEST_ENV": "prod",
+        "PROJECTS_DIR": "/data/projects",
+        "PEGA_SERVICE_URL": "http://pega-parser:8000"
+      },
+      "hardening": {
+        "readOnlyRoot": true,
+        "dropAllCapabilities": true,
+        "noNewPrivileges": true
+      },
+      "dependsOn": [
+        "pega-parser"
+      ]
+    },
+    {
+      "id": "agent",
+      "kind": "app",
+      "source": "private",
+      "image": "orkest/agent-full",
+      "settings": [
+        "MODEL_API_KEY"
+      ],
+      "volumes": [
+        {
+          "name": "orkest-projects",
+          "target": "/data/projects"
+        }
+      ],
+      "env": {
+        "HTTPS_PROXY": "http://egress-proxy:3128"
+      },
+      "dependsOn": [
+        "egress-proxy"
+      ],
+      "internalOnly": true,
+      "hardening": {
+        "readOnlyRoot": true,
+        "dropAllCapabilities": true,
+        "noNewPrivileges": true
+      }
+    },
+    {
+      "id": "egress-proxy",
+      "kind": "app",
+      "source": "private",
+      "image": "orkest/egress-proxy",
+      "env": {
+        "ORKEST_ALLOWLIST": "api.anthropic.com,registry.npmjs.org,pypi.org,files.pythonhosted.org"
+      },
+      "hardening": {
+        "readOnlyRoot": true,
+        "dropAllCapabilities": true,
+        "noNewPrivileges": true
+      }
+    },
+    {
+      "id": "pega-parser",
+      "kind": "app",
+      "source": "private",
+      "image": "orkest/pega-parser-full",
+      "networks": [
+        "backend"
+      ],
+      "env": {
+        "PEGA_ALLOWED_HOSTS": "pega-parser"
+      },
+      "volumes": [
+        {
+          "name": "orkest-projects",
+          "target": "/data/projects"
+        }
+      ],
+      "healthcheck": {
+        "path": "/health",
+        "port": 8000,
+        "containerOnly": true
+      },
+      "hardening": {
+        "readOnlyRoot": true,
+        "dropAllCapabilities": true,
+        "noNewPrivileges": true
+      }
+    }
+  ],
+  "settings": [
+    {
+      "key": "MODEL_API_KEY",
+      "label": "Your AI model provider key",
+      "secret": true,
+      "required": true,
+      "service": "agent",
+      "help": "Stays on this computer. Truviq never receives it."
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "id": "provider.memory.local",
+  "kind": "memory",
+  "version": "0.1.0",
+  "title": "Local Memory Store",
+  "default": true,
+  "profile": {
+    "qualification": "default",
+    "customerSelectable": true,
+    "implemented": true,
+    "hosting": "operator-provided",
+    "requiredConfig": [
+      "ORKEST_MEMORY_DATABASE_URL (PostgreSQL with pgvector), or a shared memory service (ORKEST_MEMORY_URL and ORKEST_MEMORY_TOKEN), or a vector database chosen in Settings (ORKEST_MEMORY_VECTOR_PROVIDER = qdrant or pinecone with its URL/key)",
+      "optional: ORKEST_MEMORY_ORG, ORKEST_MEMORY_SCHEMA, embedding settings"
+    ],
+    "readiness": "With nothing configured the feature is off: no memory tools are offered and every request answers 503 with the setup instruction. A configured store that cannot be reached is reported and never replaced by another store.",
+    "persistence": "Durable in the configured PostgreSQL (or vector database). Run grants are process memory with a six-hour limit and end with the run; a restart ends them all.",
+    "supportedOperations": [
+      "project, project-type and organization scopes",
+      "create, update, delete, search, fetch, move",
+      "agent proposals with person approval and rejection suppression",
+      "run-scoped grants bound to the project's identity (name and creation time) and to one agent run",
+      "Qdrant and Pinecone as storage back ends through the local adapter"
+    ],
+    "unsupportedOperations": [
+      "a bundled database (none is shipped; the operator provides PostgreSQL)",
+      "backup, restore and retention schedules in Studio (a pending agent proposal expires after 24 hours; a rejected one stays suppressed for that time)"
+    ],
+    "evidence": "Studio vitest with a recording store (memory-*, provider-qualification) and fake-vector.ts. The pgvector database tests are skipped when no database is configured.",
+    "gaps": [
+      "Tenant isolation inside the database (principal.org) is not verified without a live PostgreSQL with pgvector.",
+      "Qdrant and Pinecone back ends have no live verification."
+    ]
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "id": "provider.memory.pinecone",
+  "kind": "memory",
+  "version": "0.1.0",
+  "title": "Pinecone",
+  "profile": {
+    "qualification": "placeholder",
+    "customerSelectable": false,
+    "implemented": false,
+    "hosting": "operator-provided",
+    "requiredConfig": [
+      "ORKEST_MEMORY_PINECONE_API_KEY",
+      "ORKEST_MEMORY_PINECONE_INDEX"
+    ],
+    "readiness": "None: there is no adapter code (no server/api.ts), so nothing can be started or checked.",
+    "persistence": "Not applicable: no adapter.",
+    "supportedOperations": [],
+    "unsupportedOperations": [
+      "every operation: no adapter exists"
+    ],
+    "evidence": "None. Not tested against any service.",
+    "gaps": [
+      "Placeholder module: no adapter of its own. Pinecone is reachable only as a back end of the local memory adapter (not live verified)."
+    ]
+  }
+}
