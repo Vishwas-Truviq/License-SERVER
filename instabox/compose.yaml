@@ -1,0 +1,97 @@
+# InstaBox all-in-one production stack for Orkest-AI distribution.
+# Run from /data/orkest-deploy/instabox after creating /data/orkest-secrets/{ls.env,reg.env,builder.env}.
+name: orkest-vendor
+
+services:
+  license-server:
+    build:
+      context: ../license-server
+    image: orkest-license-server:local
+    container_name: orkest-license-server
+    restart: unless-stopped
+    env_file:
+      - /data/orkest-secrets/ls.env
+    environment:
+      ORKEST_RELEASES_DIR: /var/data/orkest-releases
+      ORKEST_BUILDER_URL: http://builder:8444
+      ORKEST_CLIENT_CLI_TGZ: /var/data/orkest-downloads/orkest-cli.tgz
+    ports:
+      - "0.0.0.0:8443:8443"
+    volumes:
+      - /data/orkest-secrets:/secrets:ro
+      - /data/orkest-access:/var/data/orkest-access
+      - /data/orkest-releases:/var/data/orkest-releases:ro
+      - /data/orkest-downloads:/var/data/orkest-downloads:ro
+    networks:
+      - default
+      - vendor-internal
+
+  # Public customer-facing registry: PERMANENTLY in pull-only (JWT token auth) mode.
+  registry-public:
+    build:
+      context: ../registry
+    image: orkest-registry:local
+    container_name: orkest-registry
+    restart: unless-stopped
+    env_file:
+      - /data/orkest-secrets/reg.env
+    environment:
+      REGISTRY_MODE: pull
+      REGISTRY_HTTP_ADDR: 0.0.0.0:5000
+      REGISTRY_STORAGE_DIR: /var/lib/registry
+    ports:
+      - "0.0.0.0:5000:5000"
+    volumes:
+      - /data/orkest-secrets/jwks.json:/secrets/jwks.json:ro
+      - /data/orkest-secrets/htpasswd:/secrets/htpasswd:ro
+      - /data/orkest-registry:/var/lib/registry
+    networks:
+      - default
+
+  # Internal loopback-only push registry sharing the exact same storage volume.
+  # Never exposed to the internet; avoids InstaBox proxy 413/502 upload limits.
+  registry-push:
+    image: orkest-registry:local
+    container_name: orkest-registry-push
+    restart: unless-stopped
+    env_file:
+      - /data/orkest-secrets/reg.env
+    environment:
+      REGISTRY_MODE: push
+      REGISTRY_HTTP_ADDR: 0.0.0.0:5000
+      REGISTRY_STORAGE_DIR: /var/lib/registry
+    ports:
+      - "127.0.0.1:5001:5000"
+    volumes:
+      - /data/orkest-secrets/jwks.json:/secrets/jwks.json:ro
+      - /data/orkest-secrets/htpasswd:/secrets/htpasswd:ro
+      - /data/orkest-registry:/var/lib/registry
+    networks:
+      - vendor-internal
+
+  # On-demand image builder (internal network only, never exposed publicly).
+  builder:
+    build:
+      context: ../builder
+    image: orkest-builder:local
+    container_name: orkest-builder
+    restart: unless-stopped
+    env_file:
+      - /data/orkest-secrets/builder.env
+    environment:
+      ORKEST_REPO_DIR: /src/Orkest_AI-Test
+      ORKEST_RELEASES_DIR: /var/data/orkest-releases
+      ORKEST_PUBLIC_KEY_FILE: /secrets/signing-public.pem
+      ORKEST_PUSH_REGISTRY: 127.0.0.1:5001
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /data/orkest-src:/src/Orkest_AI-Test:ro
+      - /data/orkest-releases:/var/data/orkest-releases
+      - /data/orkest-secrets/signing-public.pem:/secrets/signing-public.pem:ro
+    networks:
+      - vendor-internal
+
+networks:
+  default: {}
+  vendor-internal:
+    internal: true

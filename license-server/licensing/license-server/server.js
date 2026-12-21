@@ -464,6 +464,64 @@ function createServer(config) {
         const body = await readBody(req);
         return json(res, 200, { profiles: availableProfiles(body.capabilities) });
       }
+      if (req.method === 'POST' && url.pathname === '/internal/distribution/builds') {
+        if (!boardUrl || !sameSecret(req.headers.authorization, 'Bearer ' + config.boardToken)) {
+          return json(res, 403, { error: 'Distribution service authentication required.' });
+        }
+        if (!config.builderUrl) {
+          return json(res, 503, { error: 'On-demand release builder is not configured.' });
+        }
+        const body = await readBody(req);
+        const headers = { 'content-type': 'application/json' };
+        if (config.builderToken) headers.authorization = 'Bearer ' + config.builderToken;
+        const reply = await fetch(new URL('/builds', config.builderUrl), {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ capabilities: body.capabilities }),
+          redirect: 'error',
+          signal: AbortSignal.timeout(15000),
+        });
+        const data = await reply.json().catch(() => ({ error: 'Builder returned invalid response.' }));
+        return json(res, reply.status, data);
+      }
+      const buildStatusMatch = /^\/internal\/distribution\/builds\/([a-z0-9][a-z0-9-]{0,63})$/.exec(url.pathname);
+      if (req.method === 'GET' && buildStatusMatch) {
+        if (!boardUrl || !sameSecret(req.headers.authorization, 'Bearer ' + config.boardToken)) {
+          return json(res, 403, { error: 'Distribution service authentication required.' });
+        }
+        if (!config.builderUrl) {
+          return json(res, 503, { error: 'On-demand release builder is not configured.' });
+        }
+        const headers = {};
+        if (config.builderToken) headers.authorization = 'Bearer ' + config.builderToken;
+        const reply = await fetch(new URL('/builds/' + buildStatusMatch[1], config.builderUrl), {
+          method: 'GET',
+          headers,
+          redirect: 'error',
+          signal: AbortSignal.timeout(10000),
+        });
+        const data = await reply.json().catch(() => ({ error: 'Builder returned invalid response.' }));
+        return json(res, reply.status, data);
+      }
+      if (req.method === 'GET' && url.pathname === '/v1/client-config') {
+        return json(res, 200, {
+          registryHost: config.registryHost,
+          cliAvailable: !!(config.clientCliTgz && fs.existsSync(config.clientCliTgz)),
+        });
+      }
+      if (req.method === 'GET' && url.pathname === '/download/orkest-cli.tgz') {
+        if (!config.clientCliTgz || !fs.existsSync(config.clientCliTgz)) {
+          return json(res, 404, { error: 'Client CLI package is not published yet.' });
+        }
+        const stat = fs.statSync(config.clientCliTgz);
+        res.writeHead(200, {
+          'content-type': 'application/gzip',
+          'content-disposition': 'attachment; filename="orkest-cli.tgz"',
+          'content-length': stat.size,
+          'cache-control': 'no-store',
+        });
+        return fs.createReadStream(config.clientCliTgz).pipe(res);
+      }
       if (req.method === 'POST' && url.pathname === '/v1/redeem') return await redeem(req, res);
       if (req.method === 'GET' && url.pathname === '/token') return await token(req, res, url);
       if (req.method === 'GET' && url.pathname === '/.well-known/jwks.json') return json(res, 200, issuer.jwks());
@@ -503,6 +561,9 @@ function configFromEnv(env = process.env) {
     trustedProxyIps: env.ORKEST_TRUSTED_PROXY_IPS,
     boardUrl: env.ORKEST_ACCESS_BOARD_URL,
     boardToken: env.ORKEST_ACCESS_BOARD_TOKEN,
+    builderUrl: env.ORKEST_BUILDER_URL || '',
+    builderToken: env.ORKEST_BUILDER_TOKEN || '',
+    clientCliTgz: env.ORKEST_CLIENT_CLI_TGZ || '',
   };
 }
 
