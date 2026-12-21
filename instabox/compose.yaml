@@ -18,7 +18,7 @@ services:
     ports:
       - "0.0.0.0:8443:8443"
     volumes:
-      - /data/orkest-secrets:/secrets:ro
+      - /data/orkest-secrets:/etc/secrets:ro
       - /data/orkest-access:/var/data/orkest-access
       - /data/orkest-releases:/var/data/orkest-releases:ro
       - /data/orkest-downloads:/var/data/orkest-downloads:ro
@@ -42,8 +42,8 @@ services:
     ports:
       - "0.0.0.0:5000:5000"
     volumes:
-      - /data/orkest-secrets/jwks.json:/secrets/jwks.json:ro
-      - /data/orkest-secrets/htpasswd:/secrets/htpasswd:ro
+      - /data/orkest-secrets/jwks.json:/etc/secrets/jwks.json:ro
+      - /data/orkest-secrets/htpasswd:/etc/secrets/htpasswd:ro
       - /data/orkest-registry:/var/lib/registry
     networks:
       - default
@@ -63,8 +63,8 @@ services:
     ports:
       - "127.0.0.1:5001:5000"
     volumes:
-      - /data/orkest-secrets/jwks.json:/secrets/jwks.json:ro
-      - /data/orkest-secrets/htpasswd:/secrets/htpasswd:ro
+      - /data/orkest-secrets/jwks.json:/etc/secrets/jwks.json:ro
+      - /data/orkest-secrets/htpasswd:/etc/secrets/htpasswd:ro
       - /data/orkest-registry:/var/lib/registry
     networks:
       - vendor-internal
