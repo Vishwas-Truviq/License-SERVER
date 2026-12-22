@@ -1,6 +1,6 @@
 {
   "name": "@truviq/orkest",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Standalone Orkest-AI installer and lifecycle CLI for business clients (zero dependencies).",
   "license": "UNLICENSED",
   "main": "./index.js",

@@ -258,15 +258,16 @@ class Manager {
       }
     }
     for (const st of manifest.settings) {
-      if (st.derived === 'agent-hosts') { values[st.key] = this.agentHosts(manifest, values.ORKEST_AGENTS); continue; }
-      if (given[st.key] !== undefined) { values[st.key] = st.key === 'ORKEST_AGENTS' ? this.agentIds(manifest, given[st.key]).join(',') : st.file ? this.fileSetting(st, given[st.key]) : given[st.key]; continue; }
+      // Releases made before every agent was always on still carry these two: they are filled in with all agents, never asked.
+      if (st.key === 'ORKEST_AGENTS') { values[st.key] = Object.keys(manifest.agents).join(','); continue; }
+      if (st.derived === 'agent-hosts') { values[st.key] = this.allAgentHosts(manifest); continue; }
+      if (given[st.key] !== undefined) { values[st.key] = st.file ? this.fileSetting(st, given[st.key]) : given[st.key]; continue; }
       const have = current[st.key];
       if (onlyNew && have !== undefined) continue;
-      if (st.forAgent && !this.agentIds(manifest, values.ORKEST_AGENTS).includes(st.forAgent)) { values[st.key] = have || ''; continue; }
       const answer = st.file ? this.fileSetting(st, await this.ui.ask(`${st.label}${have ? ' (leave empty to keep the current one)' : ''}`, { default: '' })) : st.secret ? await this.ui.secret(`${st.label}${have ? ' (leave empty to keep the current one)' : ''}: `) : await this.ui.ask(st.label + (st.help ? `\n  ${st.help}` : ''), { default: have || st.default || '' });
       const v = answer || have || '';
       if (!v && st.required) throw new Error(`${st.label} is required.`);
-      values[st.key] = st.key === 'ORKEST_AGENTS' ? this.agentIds(manifest, v).join(',') : v;
+      values[st.key] = v;
     }
     return values;
   }
@@ -281,17 +282,9 @@ class Manager {
   }
   settingsToAsk(manifest, choices) {
     const out = manifest.services.filter((s) => s.connect && choices[s.id] === 'existing').map((s) => ({ key: s.connect.env, label: s.connect.label, secret: false }));
-    return [...out, ...manifest.settings.filter((s) => !s.derived)];
+    return [...out, ...manifest.settings.filter((s) => !s.derived && s.key !== 'ORKEST_AGENTS')];
   }
-  /** The chosen agents, each one known to this release. */
-  agentIds(manifest, text) {
-    const ids = [...new Set(String(text || '').toLowerCase().split(/[\s,]+/).filter(Boolean))];
-    const known = manifest.agents || {};
-    const wrong = ids.filter((id) => !Object.hasOwn(known, id));
-    if (wrong.length) throw new Error(`Unknown coding agent: ${wrong.join(', ')}. Choose from: ${Object.keys(known).join(', ')}.`);
-    return ids;
-  }
-  agentHosts(manifest, text) { return [...new Set(this.agentIds(manifest, text).flatMap((id) => manifest.agents[id].hosts))].join(','); }
+  allAgentHosts(manifest) { return [...new Set(Object.values(manifest.agents).flatMap((a) => a.hosts))].join(','); }
 
   // ---------------------------------------------------------------------------------------------------------------- docker steps
   async login(registry) {
@@ -435,7 +428,7 @@ class Manager {
   async reportVault(manifest) {
     if (!this.bundle.hasVault(manifest)) return null;
     const s = await this.bundle.vaultState().catch(() => null);
-    if (s && s.sealed) this.ui.say(`The secret store (OpenBao) is sealed, so Studio cannot read its secrets yet. Open it with: ${this.cmd('unseal')}`);
+    if (s && s.sealed) this.ui.say(`The secret store (OpenBao) is sealed, so Studio cannot read its secrets yet. Open it with: ${this.cmd('start')}`);
     return s;
   }
 
@@ -466,7 +459,7 @@ class Manager {
     const bad = health.filter((h) => !h.ok);
     this.ui.say(bad.length ? `Installed, but not healthy yet: ${bad.map((b) => b.service).join(', ')}. Run "status" in a minute.` : `Installed and healthy.${health.map((h) => `\n  ${h.service}: ${h.url}`).join('')}`);
     if (admin) {
-      this.ui.say(`\nSign in to Studio at http://127.0.0.1:${manifest.bundle.studioPort}\n  user name: ${admin}\n  temporary password: ${this.readEnv().ORKEST_FIRST_USER_PASSWORD}   (Keycloak asks you to choose your own at the first sign-in; it is also kept in .env)${this.bundle.hasVault(manifest) ? `\nAfter every restart of this computer or of Docker, open the secret store with: ${this.cmd('unseal')}` : ''}`);
+      this.ui.say(`\nSign in to Studio at http://127.0.0.1:${manifest.bundle.studioPort}\n  user name: ${admin}\n  temporary password: ${this.readEnv().ORKEST_FIRST_USER_PASSWORD}   (Keycloak asks you to choose your own at the first sign-in; it is also kept in .env)${this.bundle.hasVault(manifest) ? `\nAfter every restart of this computer or of Docker, open the secret store with: ${this.cmd('start')}` : ''}`);
     }
     return { installed: true, health };
   }
@@ -519,68 +512,6 @@ class Manager {
     this.ui.say('Stopped. Your data is kept.');
   }
 
-  // ---------------------------------------------------------------------------------------------------------------- coding agents
-  agentSetup(id) {
-    const st = this.readState();
-    if (!st) throw new Error(`No installation found in ${this.dir}.`);
-    const manifest = this.readManifest(st);
-    if (!manifest.agents) throw new Error('This installation has no coding agents.');
-    if (id !== undefined && this.agentIds(manifest, id).length !== 1) throw new Error(`Name one coding agent: ${Object.keys(manifest.agents).join(', ')}.`);
-    return { st, manifest, enabled: this.agentIds(manifest, this.readEnv().ORKEST_AGENTS), agent: id === undefined ? null : manifest.agents[id.toLowerCase()] };
-  }
-  /** An agent's own command in the agent container. API keys are taken out of its environment so the account sign-in is what it uses and reports. */
-  agentExec(argv, { tty = false } = {}) {
-    return ['exec', ...(tty ? [] : ['-T']), 'agent', 'env', '-u', 'ANTHROPIC_API_KEY', '-u', 'MODEL_API_KEY', ...argv];
-  }
-  async agents() {
-    const { manifest, enabled } = this.agentSetup();
-    const rows = [];
-    for (const [id, x] of Object.entries(manifest.agents)) {
-      if (!enabled.includes(id)) { rows.push({ id, label: x.label, state: 'not enabled' }); continue; }
-      const there = await this.compose(this.agentExec(['test', '-x', x.bin]));
-      const r = there.code === 0 ? await this.compose(this.agentExec(x.status)) : null;
-      const key = id === 'claude' && !!this.readEnv().MODEL_API_KEY;
-      rows.push({ id, label: x.label, state: key ? 'uses your API key' : !r ? 'not installed yet' : r.code === 0 && !/not (logged|signed) in|0 credentials|"loggedIn":\s*false/i.test(r.stdout + r.stderr) ? 'signed in' : 'not signed in' });
-    }
-    this.ui.say(rows.map((r) => `  ${r.id.padEnd(12)} ${r.label.padEnd(18)} ${r.state}`).join('\n') + `\nTo sign in: ${this.commandName} connect <agent>`);
-    return rows;
-  }
-  /** Turns the agent on when needed, installs it when its maker ships it that way, and runs the agent's OWN sign-in: the person talks to that program, nothing is read or kept here. */
-  async connect(id, { assumeYes = false } = {}) {
-    const { st, manifest, enabled, agent } = this.agentSetup(id);
-    this.assertNoPendingRestore();
-    const name = id.toLowerCase();
-    if (!enabled.includes(name)) {
-      const env = this.readEnv();
-      const next = [...enabled, name].join(',');
-      this.writeEnv({ ...env, ORKEST_AGENTS: next, ORKEST_AGENT_HOSTS: this.agentHosts(manifest, next) });
-      this.ui.say(`Turning on ${agent.label}...`);
-      const up = await this.compose(['up', '-d', '--pull', 'never']);
-      if (up.code !== 0) { this.writeEnv(env); throw new Error(`Turning on ${agent.label} failed: ${up.stderr.trim().split('\n').pop()}`); }
-      const bad = (await this.waitHealthy(manifest, st.choices)).filter((h) => !h.ok);
-      if (bad.length) throw new Error(`The product is not healthy after turning on ${agent.label} (${bad.map((b) => b.service).join(', ')}). Run: ${this.cmd('status')}`);
-    }
-    if ((await this.compose(this.agentExec(['test', '-x', agent.bin]))).code !== 0) {
-      if (!agent.installer) throw new Error(`${agent.label} is missing from the agent container. Contact Truviq.`);
-      if (!assumeYes && !(await this.ui.confirm(`${agent.label} is installed from its maker (${agent.installer}) into the private agent container. Continue?`, true))) return { connected: false };
-      const r = await this.compose(this.agentExec(['bash', '-c', 'set -o pipefail; mkdir -p "$HOME/.cache/tmp"; export TMPDIR="$HOME/.cache/tmp"; curl -fsSL "$1" | bash', 'install', agent.installer]));
-      if (r.code !== 0 || (await this.compose(this.agentExec(['test', '-x', agent.bin]))).code !== 0) throw new Error(`Installing ${agent.label} failed: ${(r.stderr || r.stdout).trim().split('\n').slice(-2).join(' ') || 'its program was not found afterwards'}`);
-    }
-    if (name === 'claude' && this.readEnv().MODEL_API_KEY) this.ui.say(`An Anthropic API key is set, and Claude Code uses it before an account. To use the account instead, clear the key: ${this.cmd('configure --set MODEL_API_KEY=')}`);
-    this.ui.say(`\n${agent.label} now asks you to sign in. Open the link it shows in a new browser tab, sign in, and paste the code back here if it asks for one.\n`);
-    const r = await this.interactive(['compose', '--project-directory', this.dir, '-f', this.file('compose.yaml'), '--env-file', this.file('.env'), ...this.agentExec(agent.login, { tty: true })]);
-    const ok = r.code === 0 && (await this.compose(this.agentExec(agent.status))).code === 0;
-    this.ui.say(ok ? `${agent.label} is connected.` : `${agent.label} is not signed in. Try again with: ${this.cmd(`connect ${name}`)}`);
-    return { connected: ok };
-  }
-  async disconnect(id) {
-    const { agent } = this.agentSetup(id);
-    if (!agent.logout) throw new Error(`${agent.label} has no sign-out command. Sign out inside the program: ${this.cmd(`connect ${id}`)}`);
-    const r = await this.compose(this.agentExec(agent.logout));
-    if (r.code !== 0) throw new Error(`Signing out of ${agent.label} failed: ${(r.stderr || r.stdout).trim().split('\n').pop()}`);
-    this.ui.say(`${agent.label} is signed out on this computer.`);
-  }
-
   // ---------------------------------------------------------------------------------------------------------------- status
   async status() {
     const st = this.readState();
@@ -597,7 +528,7 @@ class Manager {
     for (const r of rows) lines.push(`  ${r.Service || r.Name}: ${r.State || r.Status}${r.Health ? ` (${r.Health})` : ''}`);
     for (const h of health) lines.push(`  ${h.service} answers at ${h.url}: ${h.ok ? 'yes' : 'NO'}`);
     const vault = this.bundle.hasVault(manifest) ? await this.bundle.vaultState().catch(() => null) : undefined;
-    if (this.bundle.hasVault(manifest)) lines.push(`  secret store (OpenBao): ${!vault ? 'not answering' : !vault.initialized ? 'not set up' : vault.sealed ? 'SEALED: run ' + this.cmd('unseal') : 'open'}`);
+    if (this.bundle.hasVault(manifest)) lines.push(`  secret store (OpenBao): ${!vault ? 'not answering' : !vault.initialized ? 'not set up' : vault.sealed ? 'SEALED: run ' + this.cmd('start') : 'open'}`);
     await this.refreshLicense(st);
     const runtimeExpiry = this.bestLicense(manifest, st)?.license.expiresAt;
     if (runtimeExpiry && Date.parse(runtimeExpiry) <= this.now()) lines.push('The runtime license has expired. Redeem a new access code to renew it.');
@@ -799,7 +730,7 @@ class Manager {
     try { return await this.copyVolumes(st, manifest, { to, includeSecrets, volumeMap }); } finally {
       if (manifest.bundle) {
         const start = await this.compose(['start']);
-        this.ui.say(start.code === 0 ? `The product is running again.${this.bundle.hasVault(manifest) ? ` Open the secret store with: ${this.cmd('unseal')}` : ''}` : `The product could NOT be started again (${start.stderr.trim().split('\n').pop()}). Run: docker compose start (in ${this.dir}).`);
+        this.ui.say(start.code === 0 ? `The product is running again.${this.bundle.hasVault(manifest) ? ` Open the secret store with: ${this.cmd('start')}` : ''}` : `The product could NOT be started again (${start.stderr.trim().split('\n').pop()}). Run: docker compose start (in ${this.dir}).`);
       }
     }
   }

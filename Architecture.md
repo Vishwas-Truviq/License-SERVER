@@ -130,7 +130,7 @@ flowchart LR
 7. Client signs into Keycloak with `admin` + the generated temporary password from `<installDir>\.env` (`ORKEST_FIRST_USER_PASSWORD`), sets their own password, and uses only their licensed workflows.
 
 ### C. Customer Install Re-open / After Reboot
-- `orkest unseal` (opens sealed OpenBao using saved unseal keys)
+- `orkest start` (starts it again and opens sealed OpenBao using saved unseal keys)
 - `orkest open` (fetches a fresh one-time `#open=<code>` link and opens Studio)
 - `orkest status` (shows container health)
 
@@ -214,7 +214,6 @@ Expected: `{"ok":true}`, `cliAvailable:true`, `public-reg:401`, `push-reg:200`, 
 
 ### Client Machine (Windows PowerShell)
 ```powershell
-orkest check
 orkest status
 orkest open
 ```

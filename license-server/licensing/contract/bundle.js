@@ -210,7 +210,7 @@ function applyBundle(edition, fragment, providers = { auth: 'keycloak', secrets:
       ? {
           ORKEST_AGENT_RUNNER_ADDRESS: 'agent:7070',
           ORKEST_RUNNER_TOKEN_FILE: '/run/secrets/orkest_runner_token',
-          ORKEST_AGENT_RUNNER_AGENTS: '${ORKEST_AGENTS}',
+          ORKEST_AGENT_RUNNER_AGENTS: Object.keys(AGENTS).join(','),
           ORKEST_AGENT_ROUTES_PORT: '4110',
           ORKEST_CHECKS_ADDRESS: 'checks:7071',
           ORKEST_CHECKS_TOKEN_FILE: '/run/secrets/orkest_checks_token',
@@ -250,7 +250,7 @@ function applyBundle(edition, fragment, providers = { auth: 'keycloak', secrets:
       ...(agent.env || {}),
       ANTHROPIC_API_KEY: '${MODEL_API_KEY}',
       ORKEST_RUNNER_TOKEN_FILE: '/run/secrets/orkest_runner_token',
-      ORKEST_RUNNER_AGENTS: '${ORKEST_AGENTS}',
+      ORKEST_RUNNER_AGENTS: Object.keys(AGENTS).join(','),
       ORKEST_STUDIO_AGENT_ADDRESS: 'studio:4110',
     };
     agent.volumes = add(
@@ -281,14 +281,10 @@ function applyBundle(edition, fragment, providers = { auth: 'keycloak', secrets:
       hardening: { readOnlyRoot: true, ...HARD },
     });
     const proxy = e.services.find((s) => s.id === 'egress-proxy');
-    if (proxy) proxy.env = { ...proxy.env, ORKEST_ALLOWLIST: `${proxy.env.ORKEST_ALLOWLIST.split(',').filter((h) => h !== 'api.anthropic.com').join(',')},repo.maven.apache.org,repo1.maven.org,${'${ORKEST_AGENT_HOSTS}'}` };
-    // Signed with the rest of the manifest: which addresses each agent needs and how a person signs in to it.
+    if (proxy) proxy.env = { ...proxy.env, ORKEST_ALLOWLIST: [...new Set([...proxy.env.ORKEST_ALLOWLIST.split(','), 'repo.maven.apache.org', 'repo1.maven.org', ...Object.values(AGENTS).flatMap((a) => a.hosts)])].join(',') };
+    // Every coding agent is available in every installation: nobody is asked which ones they use. Signed with the rest of the manifest: how a person signs in to each.
     e.agents = AGENTS;
-    e.settings = [
-      { key: 'ORKEST_AGENTS', label: `Which coding agents do you use? One or more of: ${Object.keys(AGENTS).join(', ')} (separate with commas)`, secret: false, required: true, default: 'claude', service: 'agent' },
-      { key: 'ORKEST_AGENT_HOSTS', label: 'Addresses the chosen coding agents need', secret: false, required: false, derived: 'agent-hosts', service: 'agent' },
-      ...(e.settings || []).map((s) => (s.key === 'MODEL_API_KEY' ? { ...s, label: 'Anthropic API key for Claude Code (press Enter to sign in with an account later instead)', required: false, forAgent: 'claude' } : s)),
-    ];
+    e.settings = (e.settings || []).map((s) => (s.key === 'MODEL_API_KEY' ? { ...s, label: 'Anthropic API key for Claude Code (optional: press Enter to skip it and sign in from Settings instead)', required: false } : s));
   }
   const extraServices = bundleServices(p, fragment.images, { keycloak: needsKeycloak, openbao: needsOpenBao });
   e.services = [...e.services, ...extraServices];

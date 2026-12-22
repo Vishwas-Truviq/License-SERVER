@@ -70,15 +70,6 @@ function realDocker(args, { input, env } = {}) {
   });
 }
 
-/** Docker on the person's own terminal: only for a coding agent's sign-in, which this program does not read. */
-function interactiveDocker(args) {
-  return new Promise((resolve) => {
-    const child = spawn('docker', args, { shell: false, stdio: 'inherit' });
-    child.on('error', () => resolve({ code: 127 }));
-    child.on('close', (code) => resolve({ code }));
-  });
-}
-
 const realNet = {
   async postJson(url, body) {
     const r = await fetch(url, {
@@ -135,8 +126,6 @@ function terminalUi() {
           resolve(a);
         });
       }),
-    pause: () => rl.pause(),
-    resume: () => rl.resume(),
     close: () => rl.close(),
   };
 }
@@ -195,15 +184,10 @@ function printHelp() {
     'Orkest-AI CLI (@truviq/orkest)',
     '',
     'Usage:',
-    '  orkest check                        is this computer ready?',
-    '  orkest install                      asks for your access code, downloads and starts Orkest-AI',
-    '  orkest agents                       which coding agents are on, and who is signed in',
-    '  orkest connect <agent>              sign in to a coding agent (claude, codex, opencode, cursor, kiro, devin, antigravity)',
-    '  orkest disconnect <agent>           sign out of it',
-    '  orkest open                         opens Studio in your browser',
+    '  orkest install                      checks this computer, asks for your access code, downloads and starts Orkest-AI',
+    '  orkest open                         opens Orkest-AI in your browser (sign in to your coding agent there, in Settings)',
     '  orkest start | stop                 start again after a restart (asks for two unseal keys), or stop',
-    '  orkest status',
-    '  orkest unseal                       opens the secret store with your unseal keys',
+    '  orkest status                       is everything running?',
     '  orkest configure [--set KEY=value]  change your settings',
     '  orkest update                       install a newer version, or renew the license, with a new access code',
     '  orkest rollback [--to <release>]    go back to an earlier version',
@@ -237,19 +221,8 @@ async function main() {
       serverKeyPem,
       managerVersion: VERSION,
       commandName: 'orkest',
-      interactive: (dockerArgs) => {
-        ui.pause();
-        return interactiveDocker(dockerArgs).finally(() => ui.resume());
-      },
     });
     const studioPort = () => (manager.readState()?.ports || {}).studio || 4100;
-
-    if (cmd === 'check') {
-      const r = await manager.check();
-      manager.printChecks(r);
-      if (!r.ok) process.exitCode = 1;
-      return;
-    }
 
     if (cmd === 'open') {
       if (!manager.readState()) throw new Error(`No installation found in ${installDir}. Run: orkest install`);
@@ -265,13 +238,6 @@ async function main() {
     }
 
     if (cmd === 'stop') return void (await manager.stop());
-    if (cmd === 'agents') return void (await manager.agents());
-    if (cmd === 'connect' || cmd === 'disconnect') {
-      if (!args[0]) throw new Error(`Name the coding agent, for example: orkest ${cmd} claude`);
-      if (cmd === 'disconnect') await manager.disconnect(args[0]);
-      else if (!(await manager.connect(args[0], { assumeYes: !!flags.yes })).connected) process.exitCode = 1;
-      return;
-    }
     if (cmd === 'configure') return void (await manager.configure({ givenSettings: flags.set }));
     if (cmd === 'rollback') return void (await manager.rollback({ to: flags.to, assumeYes: !!flags.yes }));
 
@@ -289,18 +255,13 @@ async function main() {
         firstUser: typeof flags['first-user'] === 'string' ? flags['first-user'] : undefined,
       });
       if (!result.installed) return;
-      await manager.agents();
+      ui.say('\nNext: in Orkest-AI open Settings, find your coding agent (Claude Code, Codex, Cursor, ...) and press Sign in.');
       showOpenLink(installDir, ui, studioPort());
       return;
     }
 
     if (cmd === 'status') {
       await manager.status();
-      return;
-    }
-
-    if (cmd === 'unseal') {
-      await manager.unseal();
       return;
     }
 
