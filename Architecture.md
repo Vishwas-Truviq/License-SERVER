@@ -48,8 +48,8 @@ flowchart LR
     LS -- "internal Docker net\nBearer builder-token" --> BLD
     BLD -- "build & push (localhost)" --> REG_INT
     BLD -- "read clean source (:ro)" --> VOL_SRC
-    BLD -- "write <edition>.json (:rw)" --> VOL_REL
-    LS -- "read <edition>.json (:ro)" --> VOL_REL
+    BLD -- "write clients/<id>/<release>.json (:rw)" --> VOL_REL
+    LS -- "read clients/<id>/<release>.json (:ro)" --> VOL_REL
     LS -- "serve orkest-cli.tgz (:ro)" --> VOL_DL
     REG_INT --- VOL_REG
     REG_PUB --- VOL_REG
