@@ -1,20 +1,20 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * On-demand release builder (internal InstaBox service, never published publicly).
+ * The image builder (internal service, never published). Only the license server calls it, with the shared token:
+ *   POST /builds           { clientId, capabilities, providers: { auth, memory, secrets }, deploymentModel }  -> 202 job
+ *   GET  /builds/:id                                                                                          -> 200 job
+ *   POST /garbage-collect  frees the registry's disk space after images were deleted                           -> 202
+ *   GET  /healthz                                                                                             -> 200 { ok, active }
  *
- * Called ONLY by `orkest-license-server` over the internal Docker network:
- *   POST /builds            { capabilities: string[] }  -> 202 { edition, state, ... }
- *   GET  /builds/:edition                               -> 200 { edition, state, phase, logTail, error, ... }
- *   GET  /healthz                                       -> 200 { ok: true, activeEdition }
- *
- * Security & disk rules:
- *  - Never holds `signing-key.pem` — only `signing-public.pem`.
- *  - Never receives client secrets or access codes.
- *  - Deduplicates concurrent builds for the same edition.
- *  - Pushes to the loopback-only registry (127.0.0.1:5001) sharing /data/orkest-registry.
- *  - Atomically writes `<releasesDir>/<edition>.json` (temp file + rename).
- *  - Prunes temp `--out` context folders and temporary push tags after every run to protect the 20 GiB disk.
+ * Rules:
+ *  - One build at a time, and never while the registry is being cleaned (both use the same queue).
+ *  - Every build is for ONE client and gets its own version, so a published image is never replaced by another.
+ *  - The result is <releases>/clients/<clientId>/<release file>, swapped in one step. build-images.js writes into a folder of the builder's own, so a
+ *    half-finished build is never visible to customers. The release it replaces moves to `replaced/`, where the license server finds what to delete.
+ *  - Jobs are kept on disk. A build that was running when the builder stopped is reported as failed; nothing continues silently.
+ *  - It removes only its own image tags from the Docker engine, never another image or a shared cache.
+ *  - No signing key, access code or customer secret is ever here: only the public key.
  */
 const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
@@ -24,15 +24,16 @@ const os = require('node:os');
 const path = require('node:path');
 
 const MAX_LOG_LINES = 60;
-const EDITION_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const MAX_JOBS = 200;
+const CLIENT_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const JOB_ID = /^b[0-9a-f]{16}$/;
+const DEPLOYMENT_MODELS = new Set(['local-docker']);
+const DEFAULT_PINS = 'postgres=17-alpine,keycloak=26.3,openbao=2.7.3,temporal=1.11.0';
+const bad = (message, status = 400) => Object.assign(new Error(message), { status });
 
 const json = (res, status, body) => {
   const text = JSON.stringify(body);
-  res.writeHead(status, {
-    'content-type': 'application/json',
-    'cache-control': 'no-store',
-    'content-length': Buffer.byteLength(text),
-  });
+  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(text) });
   res.end(text);
 };
 
@@ -41,276 +42,299 @@ async function readJson(req, maxBytes = 16 * 1024) {
   let total = 0;
   for await (const chunk of req) {
     total += chunk.length;
-    if (total > maxBytes) throw Object.assign(new Error('body too large'), { status: 413 });
+    if (total > maxBytes) throw bad('body too large', 413);
     chunks.push(chunk);
   }
   try {
-    return chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('not an object');
+    return body;
   } catch {
-    throw Object.assign(new Error('invalid JSON body'), { status: 400 });
+    throw bad('invalid JSON body');
   }
 }
 
 function sameSecret(a, b) {
-  const x = crypto.createHash('sha256').update(String(a || '')).digest();
-  const y = crypto.createHash('sha256').update(String(b || '')).digest();
-  return crypto.timingSafeEqual(x, y);
+  const digest = (s) => crypto.createHash('sha256').update(String(s || '')).digest();
+  return crypto.timingSafeEqual(digest(a), digest(b));
+}
+
+function writeAtomic(file, text, mode = 0o644) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`);
+  const fd = fs.openSync(tmp, 'wx', mode);
+  try { fs.writeSync(fd, text); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  try { fs.renameSync(tmp, file); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
+}
+
+/**
+ * Runs a program without a shell and gives each printed line to `onLine`. It is stopped, with everything it started, when it prints nothing for
+ * `stepMs` (build-images.js prints one line per step, so this is the time one step may take) or runs longer than `totalMs`.
+ */
+function runProgram(file, args, { cwd, env, onLine = () => {}, stepMs, totalMs }) {
+  return new Promise((resolve, reject) => {
+    const own = process.platform !== 'win32';
+    const child = spawn(file, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: own });
+    let stopped = null;
+    const stop = (why) => {
+      stopped ||= why;
+      try { if (own) process.kill(-child.pid, 'SIGKILL'); else child.kill('SIGKILL'); } catch { /* already gone */ }
+    };
+    let step;
+    const restart = () => { clearTimeout(step); step = setTimeout(() => stop(`One step took longer than ${Math.round(stepMs / 60e3)} minutes and was stopped.`), stepMs); };
+    const total = setTimeout(() => stop(`The build took longer than ${Math.round(totalMs / 60e3)} minutes and was stopped.`), totalMs);
+    restart();
+    for (const stream of [child.stdout, child.stderr]) {
+      let rest = '';
+      stream.setEncoding('utf8');
+      stream.on('data', (text) => {
+        restart();
+        const lines = (rest + text).split(/\r?\n/);
+        rest = lines.pop();
+        for (const line of lines) onLine(line);
+      });
+      stream.on('end', () => { if (rest) onLine(rest); });
+    }
+    const done = () => { clearTimeout(step); clearTimeout(total); };
+    child.on('error', (e) => { done(); reject(e); });
+    child.on('close', (code) => {
+      done();
+      if (stopped) reject(new Error(stopped));
+      else if (code === 0) resolve();
+      else reject(new Error(`it ended with code ${code}`));
+    });
+  });
+}
+
+/** The Claude Code package the source itself pins; ORKEST_AGENT_PACKAGE can name another exact version. */
+function pinnedAgentPackage(repoDir) {
+  const { agents } = JSON.parse(fs.readFileSync(path.join(repoDir, 'licensing', 'contract', 'agents.json'), 'utf8'));
+  return agents.claude.package;
 }
 
 function createBuilder(config) {
   const {
-    repoDir,
-    releasesDir,
-    publicKeyFile,
+    repoDir, releasesDir, stateDir, publicKeyFile, baseImage, authToken, buildRunner, commandRunner,
     pushRegistry = '127.0.0.1:5001',
-    baseImage,
-    agentPackage,
     uvImage = '',
-    version = '0.1.0',
-    publicPins = ['postgres=17-alpine', 'keycloak=26.3', 'openbao=2.7.3', 'temporal=1.29.0'],
-    authToken = '',
-    buildRunner,
+    versionBase = '0.1.0',
+    publicPins = DEFAULT_PINS.split(','),
+    registryContainer = '',
+    stepTimeoutMs = 30 * 60e3,
+    totalTimeoutMs = 2 * 3600e3,
+    minFreeGb = 5,
+    now = () => Date.now(),
   } = config;
+  if (typeof authToken !== 'string' || authToken.length < 32) throw new Error('ORKEST_BUILDER_TOKEN must be at least 32 characters. The builder does not start without it.');
+  if (!/^\d+\.\d+\.\d+$/.test(versionBase)) throw new Error('ORKEST_RELEASE_VERSION must look like 1.2.3');
+  if (!stateDir) throw new Error('ORKEST_BUILDER_STATE_DIR is not set');
 
-  const { loadCatalog } = require(path.join(repoDir, 'licensing', 'contract', 'custom-editions.js'));
-  const { editionForCapabilities } = require(path.join(repoDir, 'licensing', 'contract', 'capabilities.js'));
-  const editions = loadCatalog(path.join(repoDir, 'licensing', 'editions'));
+  const contract = (name) => require(path.join(repoDir, 'licensing', 'contract', name));
+  const { editionForCapabilities } = contract('capabilities.js');
+  const { providersOf, profileOf, releaseFile } = contract('release-profile.js');
+  const editions = contract('custom-editions.js').loadCatalog(path.join(repoDir, 'licensing', 'editions'));
+  const agentPackage = config.agentPackage || pinnedAgentPackage(repoDir);
 
-  /** @type {Map<string, object>} */
-  const jobs = new Map();
-  let queueChain = Promise.resolve();
-  let activeEdition = null;
-
-  function resolveEdition(capabilities) {
-    return editionForCapabilities(capabilities, editions);
+  // build-images.js writes its release file here. Were it the live folder, customers would see a release before it was checked.
+  const buildOutput = path.join(repoDir, 'licensing', 'releases');
+  fs.mkdirSync(releasesDir, { recursive: true });
+  fs.mkdirSync(stateDir, { recursive: true });
+  if (fs.existsSync(buildOutput)) {
+    const a = fs.statSync(buildOutput, { bigint: true });
+    const b = fs.statSync(releasesDir, { bigint: true });
+    if (a.dev === b.dev && a.ino === b.ino) throw new Error('The live releases folder is also mounted as the source\'s licensing/releases. Give that mount a folder of its own (see instabox/compose.yaml).');
   }
 
-  function releaseExists(edition) {
-    return fs.existsSync(path.join(releasesDir, `${edition}.json`));
-  }
+  // ---- jobs, kept on disk
+  const jobsFile = path.join(stateDir, 'jobs.json');
+  const jobs = new Map((fs.existsSync(jobsFile) ? JSON.parse(fs.readFileSync(jobsFile, 'utf8')) : []).map((j) => [j.id, j]));
+  const inFlight = (j) => j.state === 'queued' || j.state === 'running';
+  const save = () => {
+    for (const j of [...jobs.values()].slice(0, Math.max(0, jobs.size - MAX_JOBS))) if (!inFlight(j)) jobs.delete(j.id);
+    writeAtomic(jobsFile, `${JSON.stringify([...jobs.values()], null, 1)}\n`, 0o600);
+  };
+  const at = () => new Date(now()).toISOString();
+  const interrupted = [...jobs.values()].filter(inFlight);
+  for (const j of interrupted) Object.assign(j, { state: 'failed', phase: 'failed', finishedAt: at(), error: 'The builder was restarted during this build. Start the build again.' });
+  if (interrupted.length) save();
+
+  let queue = Promise.resolve();
+  let active = null;
+  const enqueue = (work) => { queue = queue.then(work, work); return queue; };
+  const run = commandRunner || ((file, args, opts) => runProgram(file, args, { stepMs: stepTimeoutMs, totalMs: totalTimeoutMs, env: process.env, ...opts }));
 
   function pushLog(job, line) {
     const clean = String(line || '').trim();
     if (!clean) return;
-    job.logTail.push(clean);
+    job.logTail.push(clean.slice(0, 500));
     if (job.logTail.length > MAX_LOG_LINES) job.logTail.shift();
-    if (/saving |pushing |\[push\]/i.test(clean)) job.phase = 'pushing';
-    else if (/building |build/i.test(clean)) job.phase = 'building';
+    const step = /^(building|pulling) (\S+)/.exec(clean);
+    if (step) { job.phase = `${step[1]} ${step[2].split('/').pop().split(':')[0].replace(/@.*/, '')}`; save(); }
   }
 
-  function writeReleaseAtomic(edition, sourceFile) {
-    fs.mkdirSync(releasesDir, { recursive: true });
-    const target = path.join(releasesDir, `${edition}.json`);
-    const tmp = path.join(releasesDir, `.${edition}.${process.pid}.${Date.now()}.tmp`);
-    const content = fs.readFileSync(sourceFile);
-    // Validate JSON before swapping into the live releases directory.
-    JSON.parse(content.toString('utf8'));
-    fs.writeFileSync(tmp, content, { mode: 0o644 });
-    fs.renameSync(tmp, target);
+  /** Only options that exist for a customer: the provider's own module.json decides. */
+  function customerProviders(value) {
+    const providers = providersOf(value);
+    for (const [kind, name] of Object.entries(providers)) {
+      const file = path.join(repoDir, 'modules', 'providers', kind, name, 'module.json');
+      const meta = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
+      if (meta?.profile?.customerSelectable !== true) throw bad(`'${name}' is not available for customers yet (${kind}).`);
+    }
+    return providers;
   }
 
-  function defaultBuildRunner(edition, outDir, onLine) {
-    return new Promise((resolve, reject) => {
-      const script = path.join(repoDir, 'Others', 'distribution', 'build', 'build-images.js');
-      const args = [
-        script,
-        '--edition', edition,
-        '--version', version,
-        '--registry', pushRegistry,
-        '--base-image', baseImage,
-        '--agent-package', agentPackage,
-        '--public-key', publicKeyFile,
-        '--out', outDir,
-        '--push', 'yes',
-      ];
-      for (const pin of publicPins) args.push('--public', pin);
-      if (uvImage) args.push('--uv-image', uvImage);
-
-      const child = spawn(process.execPath, args, {
-        cwd: repoDir,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env, NODE_ENV: 'production' },
-      });
-      const onChunk = (chunk) => {
-        for (const line of String(chunk).split(/\r?\n/)) onLine(line);
-      };
-      child.stdout.on('data', onChunk);
-      child.stderr.on('data', onChunk);
-      child.on('error', reject);
-      child.on('close', (code) => {
-        if (code === 0) resolve();
-        else reject(new Error(`build-images exited with code ${code}`));
-      });
-    });
-  }
-
-  function pruneTempTags(edition) {
-    const prefixes = [
-      `${pushRegistry}/orkest/studio-${edition}:${version}`,
-      `${pushRegistry}/orkest/agent-${edition}:${version}`,
-      `${pushRegistry}/orkest/pega-parser-${edition}:${version}`,
-      `${pushRegistry}/orkest/egress-proxy:${version}`,
+  async function buildImages(job, outDir, onLine) {
+    const args = [
+      path.join(repoDir, 'Others', 'distribution', 'build', 'build-images.js'),
+      '--edition', job.edition, '--version', job.version, '--registry', pushRegistry,
+      '--base-image', baseImage, '--agent-package', agentPackage, '--public-key', publicKeyFile,
+      '--auth', job.providers.auth, '--memory', job.providers.memory, '--secrets', job.providers.secrets,
+      '--out', outDir, '--push', 'yes',
+      ...publicPins.flatMap((pin) => ['--public', pin]),
+      ...(uvImage ? ['--uv-image', uvImage] : []),
     ];
-    return new Promise((resolve) => {
-      const child = spawn('docker', ['image', 'rm', ...prefixes], { stdio: 'ignore' });
-      child.on('error', () => resolve());
-      child.on('close', () => resolve());
-    });
+    const env = { ...process.env, NODE_ENV: 'production' };
+    delete env.ORKEST_BUILDER_TOKEN; // nothing the build starts needs it
+    await run(process.execPath, args, { cwd: repoDir, env, onLine });
+  }
+
+  /** The tags of this one build, and nothing else. The registry has the images; the engine's own copies are only in the way. */
+  async function removeOwnTags(version) {
+    const tags = [];
+    await run('docker', ['image', 'ls', '--filter', `reference=${pushRegistry}/orkest/*:${version}`, '--format', '{{.Repository}}:{{.Tag}}'], { onLine: (l) => tags.push(l.trim()) });
+    const own = tags.filter((t) => t.startsWith(`${pushRegistry}/orkest/`) && t.endsWith(`:${version}`));
+    if (own.length) await run('docker', ['image', 'rm', ...own], {});
+  }
+
+  function publish(job, file) {
+    const release = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (release.edition !== job.edition || release.version !== job.version || (release.profile || 'default') !== job.profile ||
+        !release.services || !Object.values(release.services).length || Object.values(release.services).some((s) => !/^sha256:[0-9a-f]{64}$/.test(s?.digest || ''))) {
+      throw new Error('The build wrote a release file that does not match what was asked for.');
+    }
+    const dir = path.join(releasesDir, 'clients', job.clientId);
+    const live = path.join(dir, path.basename(file));
+    // The old release is written to `replaced` first: a crash between the two steps leaves it listed twice, never lost.
+    if (fs.existsSync(live)) {
+      const old = JSON.parse(fs.readFileSync(live, 'utf8'));
+      writeAtomic(path.join(dir, 'replaced', `${path.basename(file, '.json')}--${old.version}.json`), `${JSON.stringify({ ...old, replacedAt: at() }, null, 2)}\n`);
+    }
+    writeAtomic(live, `${JSON.stringify({ ...release, clientId: job.clientId, deploymentModel: job.deploymentModel, buildId: job.id }, null, 2)}\n`);
   }
 
   async function runJob(job) {
-    activeEdition = job.edition;
-    job.state = 'running';
-    job.phase = 'building';
-    job.startedAt = new Date().toISOString();
-    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), `orkest-build-${job.edition}-`));
+    active = job.id;
+    Object.assign(job, { state: 'running', phase: 'preparing', startedAt: at() });
+    save();
+    let outDir = null;
     try {
-      const runner = buildRunner || defaultBuildRunner;
-      await runner(job.edition, outDir, (line) => pushLog(job, line));
-      const candidate = path.join(outDir, `${job.edition}.json`);
-      const fallback = path.join(outDir, 'release.json');
-      const liveTarget = path.join(releasesDir, `${job.edition}.json`);
-      const releaseSrc = fs.existsSync(candidate) ? candidate : fs.existsSync(fallback) ? fallback : null;
-      if (releaseSrc) {
-        job.phase = 'finalizing';
-        writeReleaseAtomic(job.edition, releaseSrc);
-      } else if (!fs.existsSync(liveTarget)) {
-        throw new Error(`Build finished without writing release JSON for ${job.edition}.`);
-      }
-      job.state = 'ready';
-      job.phase = 'ready';
-      job.finishedAt = new Date().toISOString();
-      job.error = null;
-    } catch (err) {
-      job.state = 'failed';
-      job.phase = 'failed';
-      job.finishedAt = new Date().toISOString();
-      job.error = err instanceof Error ? err.message : String(err);
-      pushLog(job, `ERROR: ${job.error}`);
+      const disk = fs.statfsSync(os.tmpdir());
+      const free = Math.floor((disk.bavail * disk.bsize) / 1024 ** 3);
+      if (free < minFreeGb) throw new Error(`Only ${free} GB of disk space is free on the build server; ${minFreeGb} GB is needed.`);
+      outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orkest-build-'));
+      const result = path.join(buildOutput, releaseFile(job.edition, job.profile));
+      fs.rmSync(result, { force: true }); // left by an earlier build: it must not be taken for this one's
+      await (buildRunner || buildImages)(job, outDir, (line) => pushLog(job, line));
+      if (!fs.existsSync(result)) throw new Error('The build ended without a release file.');
+      job.phase = 'publishing';
+      publish(job, result);
+      Object.assign(job, { state: 'ready', phase: 'ready', error: null });
+    } catch (e) {
+      const last = job.logTail.at(-1);
+      Object.assign(job, { state: 'failed', phase: 'failed', error: `The build failed: ${e.message}${last ? ` Last message: ${last}` : ''}` });
     } finally {
-      activeEdition = null;
-      fs.rmSync(outDir, { recursive: true, force: true });
-      if (!buildRunner) await pruneTempTags(job.edition);
+      job.finishedAt = at();
+      active = null;
+      if (outDir) fs.rmSync(outDir, { recursive: true, force: true });
+      if (!buildRunner) await removeOwnTags(job.version).catch((e) => console.error(`builder: own tags of ${job.version} were not removed: ${e.message}`));
+      save();
     }
   }
 
-  function startOrGet(capabilities) {
-    const edition = resolveEdition(capabilities);
-    if (!edition) {
-      throw Object.assign(new Error('No exact edition matches the selected capabilities.'), { status: 400 });
-    }
-    if (releaseExists(edition)) {
-      const existing = jobs.get(edition);
-      return existing && existing.state === 'ready'
-        ? existing
-        : {
-            edition,
-            state: 'ready',
-            phase: 'ready',
-            startedAt: existing?.startedAt || new Date().toISOString(),
-            finishedAt: existing?.finishedAt || new Date().toISOString(),
-            logTail: existing?.logTail || [],
-            error: null,
-          };
-    }
-    const current = jobs.get(edition);
-    if (current && (current.state === 'queued' || current.state === 'running')) {
-      return current;
-    }
+  function start(body) {
+    const edition = Array.isArray(body.capabilities) ? editionForCapabilities(body.capabilities, editions) : null;
+    if (!edition) throw bad('No exact edition matches the selected capabilities.');
+    if (!CLIENT_ID.test(body.clientId || '')) throw bad('clientId is needed: every build is for one client.');
+    const deploymentModel = body.deploymentModel || 'local-docker';
+    if (!DEPLOYMENT_MODELS.has(deploymentModel)) throw bad('This deployment model is not available yet.');
+    let providers;
+    try { providers = customerProviders(body.providers); } catch (e) { throw bad(e.message); }
+    const profile = profileOf(providers);
+    const same = [...jobs.values()].find((j) => inFlight(j) && j.clientId === body.clientId && j.edition === edition && j.profile === profile && j.deploymentModel === deploymentModel);
+    if (same) return same;
+    const stamp = at().replace(/\D/g, '').slice(0, 14);
     const job = {
-      edition,
-      capabilities: [...capabilities].sort(),
-      state: 'queued',
-      phase: 'queued',
-      startedAt: new Date().toISOString(),
-      finishedAt: null,
-      logTail: [],
-      error: null,
+      id: `b${crypto.randomBytes(8).toString('hex')}`,
+      // Unique, and it says nothing about the client: a customer who can pull a repository may be able to list its tags.
+      version: `${versionBase}-b${stamp}.${crypto.randomBytes(3).toString('hex')}`,
+      clientId: body.clientId, edition, profile, providers, deploymentModel, capabilities: [...body.capabilities].sort(),
+      state: 'queued', phase: 'waiting for its turn', createdAt: at(), startedAt: null, finishedAt: null, logTail: [], error: null,
     };
-    jobs.set(edition, job);
-    queueChain = queueChain.then(() => runJob(job), () => runJob(job));
+    jobs.set(job.id, job);
+    save();
+    enqueue(() => runJob(job));
     return job;
   }
 
-  function getStatus(edition) {
-    if (!EDITION_RE.test(edition)) return null;
-    const job = jobs.get(edition);
-    if (job) return job;
-    if (releaseExists(edition)) {
-      return {
-        edition,
-        state: 'ready',
-        phase: 'ready',
-        startedAt: null,
-        finishedAt: null,
-        logTail: [],
-        error: null,
-      };
-    }
-    return null;
+  let collecting = false;
+  function collectGarbage() {
+    if (!registryContainer) throw bad('ORKEST_REGISTRY_CONTAINER is not set, so the registry\'s disk space is not freed.', 503);
+    if (collecting) return;
+    collecting = true;
+    // In the same queue as the builds: the registry must not receive an image while it is being cleaned.
+    enqueue(async () => {
+      collecting = false; // images deleted from now on need another run
+      await run('docker', ['exec', registryContainer, 'orkest-registry-gc'], {});
+    }).catch((e) => console.error(`builder: the registry's disk space was not freed: ${e.message}`));
   }
 
   const server = http.createServer(async (req, res) => {
     try {
-      const url = new URL(req.url, 'http://127.0.0.1');
-      if (req.method === 'GET' && url.pathname === '/healthz') {
-        return json(res, 200, { ok: true, activeEdition });
-      }
-      if (authToken) {
-        const m = /^Bearer (.+)$/.exec(req.headers.authorization || '');
-        if (!m || !sameSecret(m[1], authToken)) {
-          return json(res, 401, { error: 'builder authentication required' });
-        }
-      }
-      if (req.method === 'POST' && url.pathname === '/builds') {
-        const body = await readJson(req);
-        const job = startOrGet(body.capabilities);
-        return json(res, job.state === 'ready' ? 200 : 202, job);
-      }
-      const match = /^\/builds\/([a-z0-9][a-z0-9-]{0,63})$/.exec(url.pathname);
-      if (req.method === 'GET' && match) {
-        const job = getStatus(match[1]);
-        if (!job) return json(res, 404, { error: 'build not found' });
-        return json(res, 200, job);
-      }
+      const { pathname } = new URL(req.url, 'http://127.0.0.1');
+      if (req.method === 'GET' && pathname === '/healthz') return json(res, 200, { ok: true, active });
+      const m = /^Bearer (.+)$/.exec(req.headers.authorization || '');
+      if (!m || !sameSecret(m[1], authToken)) return json(res, 401, { error: 'builder authentication required' });
+      if (req.method === 'POST' && pathname === '/builds') return json(res, 202, start(await readJson(req)));
+      if (req.method === 'POST' && pathname === '/garbage-collect') { collectGarbage(); return json(res, 202, { ok: true }); }
+      const id = pathname.startsWith('/builds/') ? pathname.slice(8) : '';
+      if (req.method === 'GET' && JOB_ID.test(id)) return jobs.has(id) ? json(res, 200, jobs.get(id)) : json(res, 404, { error: 'This build is not known. Start it again.' });
       return json(res, 404, { error: 'not found' });
-    } catch (err) {
-      return json(res, err.status || 500, { error: err.status ? err.message : 'builder error' });
+    } catch (e) {
+      if (!e.status) console.error(`builder: ${e.stack || e}`);
+      return json(res, e.status || 500, { error: e.status ? e.message : 'builder error' });
     }
   });
-
-  server.startOrGet = startOrGet;
-  server.getStatus = getStatus;
-  server.resolveEdition = resolveEdition;
+  server.idle = () => queue;
   return server;
 }
 
 if (require.main === module) {
-  const need = (k) => {
-    if (!process.env[k]) throw new Error(`${k} is not set`);
-    return process.env[k];
-  };
-  const publicPins = (process.env.ORKEST_PUBLIC_PINS || 'postgres=17-alpine,keycloak=26.3,openbao=2.7.3,temporal=1.29.0')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const server = createBuilder({
-    repoDir: need('ORKEST_REPO_DIR'),
-    releasesDir: need('ORKEST_RELEASES_DIR'),
-    publicKeyFile: need('ORKEST_PUBLIC_KEY_FILE'),
-    pushRegistry: process.env.ORKEST_PUSH_REGISTRY || '127.0.0.1:5001',
-    baseImage: need('ORKEST_BASE_IMAGE'),
-    agentPackage: need('ORKEST_AGENT_PACKAGE'),
-    uvImage: process.env.ORKEST_UV_IMAGE || '',
-    version: process.env.ORKEST_RELEASE_VERSION || '0.1.0',
-    publicPins,
-    authToken: process.env.ORKEST_BUILDER_TOKEN || '',
-  });
-  const port = Number(process.env.ORKEST_BUILDER_PORT || 8444);
-  const bind = process.env.ORKEST_BUILDER_BIND || '0.0.0.0';
-  server.listen(port, bind, () => {
-    console.log(`orkest-builder listening on ${bind}:${port}`);
-  });
+  try {
+    const env = process.env;
+    const need = (k) => { if (!env[k]) throw new Error(`${k} is not set`); return env[k]; };
+    const server = createBuilder({
+      repoDir: need('ORKEST_REPO_DIR'),
+      releasesDir: need('ORKEST_RELEASES_DIR'),
+      stateDir: need('ORKEST_BUILDER_STATE_DIR'),
+      publicKeyFile: need('ORKEST_PUBLIC_KEY_FILE'),
+      baseImage: need('ORKEST_BASE_IMAGE'),
+      authToken: need('ORKEST_BUILDER_TOKEN'),
+      agentPackage: env.ORKEST_AGENT_PACKAGE || '',
+      pushRegistry: env.ORKEST_PUSH_REGISTRY || '127.0.0.1:5001',
+      registryContainer: env.ORKEST_REGISTRY_CONTAINER || '',
+      uvImage: env.ORKEST_UV_IMAGE || '',
+      versionBase: env.ORKEST_RELEASE_VERSION || '0.1.0',
+      publicPins: (env.ORKEST_PUBLIC_PINS || DEFAULT_PINS).split(',').map((s) => s.trim()).filter(Boolean),
+      stepTimeoutMs: Number(env.ORKEST_BUILD_STEP_MINUTES || 30) * 60e3,
+      totalTimeoutMs: Number(env.ORKEST_BUILD_TOTAL_MINUTES || 120) * 60e3,
+    });
+    const port = Number(env.ORKEST_BUILDER_PORT || 8444);
+    const bind = env.ORKEST_BUILDER_BIND || '0.0.0.0';
+    server.listen(port, bind, () => console.log(`orkest-builder listening on ${bind}:${port}`));
+  } catch (e) {
+    console.error(`builder: ${e.message}`);
+    process.exitCode = 1;
+  }
 }
 
-module.exports = { createBuilder };
+module.exports = { createBuilder, runProgram, pinnedAgentPackage };

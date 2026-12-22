@@ -4,6 +4,9 @@ set -eu
 PORT_VALUE="${PORT:-5000}"
 MODE="${REGISTRY_MODE:-pull}"
 CONFIG="/tmp/orkest-registry-config.yml"
+# Only the internal registry (no public address) can delete: the license server removes a customer's images there one day after activation.
+DELETE_ENABLED=false
+[ "$MODE" = "local-push" ] && DELETE_ENABLED=true
 
 if [ -z "${REGISTRY_HTTP_SECRET:-}" ]; then
   echo "ERROR: REGISTRY_HTTP_SECRET must be set (random >=32-char string)." >&2
@@ -36,7 +39,7 @@ storage:
     chunksize: 10485760
     rootdirectory: /docker/registry
   delete:
-    enabled: false
+    enabled: ${DELETE_ENABLED}
 EOF
   echo "Registry storage: Cloudflare R2 bucket '${R2_BUCKET}'"
 else
@@ -47,7 +50,7 @@ storage:
   filesystem:
     rootdirectory: ${STORAGE_DIR}
   delete:
-    enabled: false
+    enabled: ${DELETE_ENABLED}
 EOF
   echo "Registry storage: local filesystem '${STORAGE_DIR}'"
 fi

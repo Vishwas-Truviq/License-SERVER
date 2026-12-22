@@ -49,7 +49,7 @@ services:
     plan: free
     envVars:
       - key: REGISTRY_MODE
-        value: push
+        value: pull
       - key: REGISTRY_JWKS_FILE
         value: /etc/secrets/jwks.json
       - key: REGISTRY_HTPASSWD_FILE

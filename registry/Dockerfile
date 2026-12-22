@@ -4,7 +4,8 @@
 FROM registry:3
 
 COPY entrypoint.sh /usr/local/bin/orkest-registry-entrypoint.sh
-RUN chmod +x /usr/local/bin/orkest-registry-entrypoint.sh
+COPY garbage-collect.sh /usr/local/bin/orkest-registry-gc
+RUN chmod +x /usr/local/bin/orkest-registry-entrypoint.sh /usr/local/bin/orkest-registry-gc
 
 ENV REGISTRY_MODE=pull \
     REGISTRY_HTTP_ADDR=:5000 \

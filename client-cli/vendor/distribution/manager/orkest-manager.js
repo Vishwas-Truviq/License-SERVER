@@ -4,7 +4,10 @@
  * orkest-manager: installs and runs an Orkest AI edition from Docker images.
  *
  *   orkest-manager check
- *   orkest-manager install   --server <url> --server-key <public key file> [--code <code>] [--dir <folder>] [--yes] [--first-user <name>] [--set KEY=VALUE ...]
+ *   orkest-manager install   --server <url> --server-key <public key file> [--code <code>] [--dir <folder>] [--yes] [--first-user <name>] [--port studio=4101 ...] [--set KEY=VALUE ...]
+ *   orkest-manager start | stop [--dir <folder>]
+ *   orkest-manager agents    [--dir <folder>]                 lists the coding agents and who is signed in
+ *   orkest-manager connect | disconnect <agent> [--dir <folder>]   signs in to (or out of) a coding agent, in that agent's own program
  *   orkest-manager status    [--dir <folder>]
  *   orkest-manager configure [--dir <folder>] [--set KEY=VALUE ...]
  *   orkest-manager update    --server <url> --server-key <file> [--code <code>] [--yes]
@@ -27,13 +30,14 @@ const { Manager } = require('./lib/manager.js');
 const VERSION = '0.1.0';
 
 function parseArgs(argv) {
-  const out = { _: [], set: {} };
+  const out = { _: [], set: {}, ports: {} };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--yes' || a === '-y') out.yes = true;
     else if (a === '--include-secrets') out.includeSecrets = true;
     else if (a === '--recover') out.recover = true;
     else if (a === '--set') { const [k, ...v] = String(argv[i += 1] || '').split('='); out.set[k] = v.join('='); }
+    else if (a === '--port') { const m = /^([a-z0-9-]+)=(\d+)$/.exec(argv[i += 1] || ''); if (!m) throw new Error('--port must look like studio=4101'); out.ports[m[1]] = Number(m[2]); }
     else if (a.startsWith('--')) out[a.slice(2)] = argv[i += 1];
     else out._.push(a);
   }
@@ -55,28 +59,45 @@ function realDocker(args, { input, env } = {}) {
   });
 }
 
+/** Runs docker on the person's own terminal: used only for a coding agent's sign-in, which Orkest does not read. */
+function interactiveDocker(args) {
+  return new Promise((resolve) => {
+    const child = spawn('docker', args, { shell: false, stdio: 'inherit' });
+    child.on('error', () => resolve({ code: 127 }));
+    child.on('close', (code) => resolve({ code }));
+  });
+}
+
 const realNet = {
-  async postJson(url, body) { const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); return { status: r.status, body: await r.json().catch(() => null) }; },
-  async getStatus(url) { const r = await fetch(url, { signal: AbortSignal.timeout(5000) }); return r.status; },
+  async postJson(url, body) { const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(60000) }); return { status: r.status, body: await r.json().catch(() => null) }; },
+  async getStatus(url) { const r = await fetch(url, { signal: AbortSignal.timeout(url.startsWith('http://127.0.0.1') ? 5000 : 20000) }); return r.status; },
   portFree: (port, host) => new Promise((resolve) => { const s = net.createServer(); s.once('error', () => resolve(false)); s.listen(port, host, () => s.close(() => resolve(true))); }),
 };
 
 function terminalUi() {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  const question = (q) => new Promise((r) => rl.question(q, r));
+  // Without a keyboard (a script, or input that ended) every question takes its default instead of failing.
+  let ended = false;
+  let pending = null;
+  rl.on('SIGINT', () => process.exit(130));
+  rl.on('close', () => { ended = true; if (pending) pending(''); });
+  const question = (q) => new Promise((r) => { if (ended) return r(''); pending = r; rl.question(q, (a) => { pending = null; r(a); }); });
   return {
     say: (t) => console.log(t),
     ask: async (q, { default: d = '', choices } = {}) => { for (;;) { const a = (await question(`${q}${d ? ` [${d}]` : ''}: `)).trim() || d; if (!choices || choices.includes(a)) return a; console.log(`Please answer one of: ${choices.join(', ')}`); } },
     confirm: async (q, d = false) => { const a = (await question(`${q} [${d ? 'Y/n' : 'y/N'}]: `)).trim().toLowerCase(); return a ? a.startsWith('y') : d; },
-    secret: (q) => new Promise((resolve) => { const out = rl.output; const orig = rl._writeToOutput; process.stdout.write(q); rl._writeToOutput = () => {}; rl.question('', (a) => { rl._writeToOutput = orig; out.write('\n'); resolve(a); }); }),
+    secret: (q) => new Promise((resolve) => { const out = rl.output; const orig = rl._writeToOutput; process.stdout.write(q); rl._writeToOutput = () => {}; question('').then((a) => { rl._writeToOutput = orig; out.write('\n'); resolve(a); }); }),
+    pause: () => rl.pause(),
+    resume: () => rl.resume(),
     close: () => rl.close(),
   };
 }
 
 async function main(argv) {
-  const a = parseArgs(argv);
+  let a;
+  try { a = parseArgs(argv); } catch (e) { console.error(`Error: ${e.message}`); return 2; }
   const command = a._[0];
-  if (!command || a.help || !['check', 'install', 'status', 'configure', 'update', 'rollback', 'backup', 'restore', 'unseal'].includes(command)) {
+  if (!command || a.help || !['check', 'install', 'status', 'configure', 'update', 'rollback', 'backup', 'restore', 'unseal', 'start', 'stop', 'agents', 'connect', 'disconnect'].includes(command)) {
     console.log(fs.readFileSync(__filename, 'utf-8').split('\n').filter((l) => l.startsWith(' *')).map((l) => l.slice(3)).join('\n'));
     return command ? 0 : 2;
   }
@@ -84,12 +105,20 @@ async function main(argv) {
   const ui = terminalUi();
   try {
     if ((command === 'install' || command === 'update') && !keyFile) throw new Error('--server-key <file> is needed: the Truviq public key you were given with your access code. It proves the answer really came from Truviq.');
-    const m = new Manager({ dir: path.resolve(a.dir || path.join(process.cwd(), 'orkest')), docker: realDocker, net: realNet, ui, serverUrl: (a.server || process.env.ORKEST_SERVER_URL || '').replace(/\/$/, ''), serverKeyPem: keyFile ? fs.readFileSync(keyFile, 'utf-8') : null, managerVersion: VERSION });
+    const m = new Manager({ dir: path.resolve(a.dir || path.join(process.cwd(), 'orkest')), docker: realDocker, interactive: (args) => { ui.pause(); return interactiveDocker(args).finally(() => ui.resume()); }, net: realNet, ui, serverUrl: (a.server || process.env.ORKEST_SERVER_URL || '').replace(/\/$/, ''), serverKeyPem: keyFile ? fs.readFileSync(keyFile, 'utf-8') : null, managerVersion: VERSION });
     if ((command === 'install' || command === 'update') && !m.serverUrl) throw new Error('--server <url> is needed (the address Truviq gave you).');
     const given = a.set;
     switch (command) {
       case 'check': { const r = await m.check(); m.printChecks(r); return r.ok ? 0 : 1; }
-      case 'install': await m.install({ code: a.code, assumeYes: a.yes, givenSettings: given, firstUser: a['first-user'] }); break;
+      case 'install': await m.install({ code: a.code, assumeYes: a.yes, givenSettings: given, firstUser: a['first-user'], ports: a.ports }); break;
+      case 'start': if ((await m.start()).sealed) await m.unseal(); console.log('Started.'); break;
+      case 'stop': await m.stop(); break;
+      case 'agents': await m.agents(); break;
+      case 'connect': case 'disconnect':
+        if (!a._[1]) throw new Error(`Name the coding agent: orkest-manager ${command} <agent>`);
+        if (command === 'disconnect') await m.disconnect(a._[1]);
+        else if (!(await m.connect(a._[1], { assumeYes: a.yes })).connected) return 1;
+        break;
       case 'status': await m.status(); break;
       case 'configure': await m.configure({ givenSettings: given }); break;
       case 'update': await m.update({ code: a.code, assumeYes: a.yes }); break;

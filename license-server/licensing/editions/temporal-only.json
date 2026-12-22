@@ -80,6 +80,7 @@
       "kind": "dependency",
       "source": "public",
       "image": "temporalio/temporal",
+      "command": ["server", "start-dev", "--ip", "0.0.0.0", "--headless", "--db-filename", "/home/temporal/temporal.db"],
       "connectExisting": true,
       "ports": [
         {
@@ -91,7 +92,7 @@
       "volumes": [
         {
           "name": "temporal-data",
-          "target": "/home/temporal/data"
+          "target": "/home/temporal"
         }
       ],
       "connect": {

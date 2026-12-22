@@ -180,7 +180,7 @@ flowchart LR
 ### Known UX / Product Polish Items (Next Pass)
 1. **Dockerized `agent` detection in Studio Settings (`settings-input.ts` / `SettingsPage.tsx`):**
    - Currently, Studio checks its own container for the `claude` CLI and requires a local `executablePath` on save (`"Add where Claude Code is installed"`), even though in Docker mode `claude` runs in the separate `agent` container (`ORKEST_AGENT_BRIDGE_URL`).
-   - Fix: when `ORKEST_AGENT_BRIDGE_URL` is configured, treat the bridged coding agent as installed and allow saving without a local path.
+   - Fix: when `ORKEST_AGENT_RUNNER_ADDRESS` is configured, treat the bridged coding agent as installed and allow saving without a local path.
 2. **Client CLI (`@truviq/orkest`) UX:**
    - Hidden prompts (`Access code:`, `MODEL_API_KEY:`) can appear blank before typing on Windows PowerShell 5.1 ConPTY — print prompt label with `console.log` before hiding echo.
    - `docker compose pull` buffers silently instead of streaming live download progress — stream pull/up lines to stdout.

@@ -1,5 +1,7 @@
 # InstaBox all-in-one production stack for Orkest-AI distribution.
 # Run from /data/orkest-deploy/instabox after creating /data/orkest-secrets/{ls.env,reg.env,builder.env}.
+# ORKEST_BUILDER_TOKEN (32 characters or more) must be the same in ls.env and builder.env: neither service starts without it.
+# Create once: mkdir -p /data/orkest-builder/output /data/orkest-builder/state
 name: orkest-vendor
 
 services:
@@ -14,6 +16,8 @@ services:
     environment:
       ORKEST_RELEASES_DIR: /var/data/orkest-releases
       ORKEST_BUILDER_URL: http://builder:8444
+      # The internal registry: a customer's images are deleted through it one day after activation.
+      ORKEST_REGISTRY_DELETE_URL: http://registry-push:5000
       ORKEST_CLIENT_CLI_TGZ: /var/data/orkest-downloads/orkest-cli.tgz
     ports:
       - "0.0.0.0:8443:8443"
@@ -83,11 +87,16 @@ services:
       ORKEST_REPO_DIR: /src/Orkest_AI-Test
       ORKEST_RELEASES_DIR: /var/data/orkest-releases
       ORKEST_PUBLIC_KEY_FILE: /secrets/signing-public.pem
+      ORKEST_BUILDER_STATE_DIR: /var/data/orkest-builder
       ORKEST_PUSH_REGISTRY: 127.0.0.1:5001
+      # The builder frees this registry's disk space after a delete, between builds.
+      ORKEST_REGISTRY_CONTAINER: orkest-registry-push
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - /data/orkest-src:/src/Orkest_AI-Test:ro
-      - /data/orkest-releases:/src/Orkest_AI-Test/licensing/releases
+      # build-images.js writes here first; only a checked release is moved to the live folder below. The two must be different folders.
+      - /data/orkest-builder/output:/src/Orkest_AI-Test/licensing/releases
+      - /data/orkest-builder/state:/var/data/orkest-builder
       - /data/orkest-releases:/var/data/orkest-releases
       - /data/orkest-secrets/signing-public.pem:/secrets/signing-public.pem:ro
     networks:

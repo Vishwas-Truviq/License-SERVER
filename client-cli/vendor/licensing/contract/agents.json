@@ -1,0 +1,40 @@
+{
+  "_comment": "The coding agents the agent container can run. This one file is read by the image build (packages), the runner (which program a run may start), and the installer (which addresses to allow, and how a person signs in). delivery 'image': the pinned npm package is in the image. delivery 'vendor': not redistributed; the maker's own installer runs inside the agent container, into its private home, when the customer connects it. Sign-in always happens in the agent's OWN program and its own prompt: Orkest never reads, stores or passes on a sign-in code or token. No secret belongs here.",
+  "agents": {
+    "claude": {
+      "label": "Claude Code", "delivery": "image", "package": "@anthropic-ai/claude-code@2.1.353", "bin": "/usr/local/bin/claude", "guardSettings": true,
+      "hosts": ["api.anthropic.com", "claude.ai", "claude.com", "platform.claude.com"],
+      "login": ["claude", "auth", "login"], "status": ["claude", "auth", "status"], "logout": ["claude", "auth", "logout"]
+    },
+    "codex": {
+      "label": "Codex", "delivery": "image", "package": "@openai/codex@0.179.0", "bin": "/usr/local/bin/codex",
+      "hosts": ["api.openai.com", "auth.openai.com", "chatgpt.com"],
+      "login": ["codex", "login", "--device-auth"], "status": ["codex", "login", "status"], "logout": ["codex", "logout"]
+    },
+    "opencode": {
+      "label": "OpenCode", "delivery": "image", "package": "opencode-ai@1.19.6", "bin": "/usr/local/bin/opencode",
+      "hosts": ["opencode.ai", "models.dev", "api.openai.com", "api.anthropic.com", "generativelanguage.googleapis.com", "api.groq.com", "openrouter.ai"],
+      "login": ["opencode", "auth", "login"], "status": ["opencode", "auth", "list"], "logout": ["opencode", "auth", "logout"]
+    },
+    "cursor": {
+      "label": "Cursor CLI", "delivery": "vendor", "installer": "https://cursor.com/install", "bin": "/home/agent/.local/bin/cursor-agent",
+      "hosts": ["cursor.com", "www.cursor.com", "api2.cursor.sh", "api5.cursor.sh", "downloads.cursor.com", "authentication.cursor.sh", "authenticator.cursor.sh"],
+      "login": ["env", "NO_OPEN_BROWSER=1", "cursor-agent", "login"], "status": ["cursor-agent", "status"], "logout": ["cursor-agent", "logout"]
+    },
+    "kiro": {
+      "label": "Kiro CLI", "delivery": "vendor", "installer": "https://cli.kiro.dev/install", "bin": "/home/agent/.local/bin/kiro-cli",
+      "hosts": ["cli.kiro.dev", "prod.download.cli.kiro.dev", "app.kiro.dev", "oidc.us-east-1.amazonaws.com", "q.us-east-1.amazonaws.com", "codewhisperer.us-east-1.amazonaws.com", "prod.us-east-1.auth.desktop.kiro.dev"],
+      "login": ["kiro-cli", "login", "--use-device-flow"], "status": ["kiro-cli", "whoami"], "logout": ["kiro-cli", "logout"]
+    },
+    "devin": {
+      "label": "Devin CLI", "delivery": "vendor", "installer": "https://cli.devin.ai/install.sh", "bin": "/home/agent/.local/bin/devin",
+      "hosts": ["cli.devin.ai", "static.devin.ai", "app.devin.ai", "api.devin.ai"],
+      "login": ["devin", "auth", "login"], "status": ["devin", "auth", "status"], "logout": ["devin", "auth", "logout"]
+    },
+    "antigravity": {
+      "label": "Antigravity CLI", "delivery": "vendor", "installer": "https://antigravity.google/cli/install.sh", "bin": "/home/agent/.local/bin/agy",
+      "hosts": ["antigravity.google", "antigravity-cli-auto-updater-974169037036.us-central1.run.app", "storage.googleapis.com", "accounts.google.com", "oauth2.googleapis.com", "www.googleapis.com", "cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com"],
+      "login": ["agy", "login", "--no-browser"], "status": ["agy", "login", "--status"], "logout": ["agy", "logout"]
+    }
+  }
+}

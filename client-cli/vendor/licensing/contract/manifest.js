@@ -28,14 +28,16 @@ const REPO = /^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)*$/
 const TAG = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
 const KINDS = new Set(['app', 'dependency']);
-const NETWORKS = new Set(['default', 'internal', 'backend', 'agent']);
+const NETWORKS = new Set(['default', 'internal', 'backend', 'agent', 'checks']);
 const PROFILES = new Set(['init']);
 const HOST = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(?::\d+)?$/i;
 const BIND_PATH = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
 const WORD = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const isPort = (n) => Number.isInteger(n) && n >= 1 && n <= 65535;
 const stringList = (v) => Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'string' && x.length > 0 && x.length <= 300 && !x.includes('$'));
-const BUNDLE_SERVICES = ['postgres', 'keycloak', 'openbao', 'openbao-ctl', 'edge', 'bundle-init', 'studio'];
+const BUNDLE_SERVICES = ['postgres', 'keycloak', 'edge', 'studio'];
+/** Only with the bundled secret store; an edition that uses the customer's own cloud secret service has none of them. */
+const VAULT_SERVICES = ['openbao', 'openbao-ctl', 'bundle-init'];
 
 /** Stable JSON: object keys sorted at every level, so the same manifest always has the same bytes to sign. */
 function canonicalize(value) {
@@ -111,6 +113,15 @@ function validateManifest(m) {
       need(Number.isInteger(b.keyShares) && Number.isInteger(b.keyThreshold) && b.keyThreshold >= 2 && b.keyThreshold <= b.keyShares && b.keyShares <= 10, 'bundle: keyShares and keyThreshold must be whole numbers, threshold 2 or more and not above the shares');
       need(Array.isArray(b.generated) && b.generated.length > 0 && b.generated.every((k) => KEY.test(k)) && !b.generated.some((k) => settingKeys.has(k) || connectKeys.has(k)), 'bundle: "generated" must list secret names that are not also settings');
       for (const id of BUNDLE_SERVICES) need(ids.has(id), `bundle: the service '${id}' is missing`);
+      const vault = VAULT_SERVICES.filter((id) => ids.has(id));
+      need(vault.length === 0 || vault.length === VAULT_SERVICES.length, `bundle: the secret store needs all of ${VAULT_SERVICES.join(', ')}`);
+    }
+  }
+  if (m.agents !== undefined) {
+    const ok = m.agents && typeof m.agents === 'object' && !Array.isArray(m.agents) && Object.keys(m.agents).length > 0;
+    need(ok, '"agents" must name at least one coding agent');
+    for (const [id, x] of Object.entries(ok ? m.agents : {})) {
+      need(ID.test(id) && x && typeof x.label === 'string' && Array.isArray(x.hosts) && x.hosts.every((h) => HOST.test(h)) && stringList(x.login) && stringList(x.status) && (x.logout === null || stringList(x.logout)) && typeof x.bin === 'string' && x.bin.startsWith('/') && (x.installer === undefined || /^https:\/\/[a-z0-9.-]+\/[A-Za-z0-9._/-]*$/.test(x.installer)), `agent '${id}' is not described correctly`);
     }
   }
   const generatedKeys = new Set((b && Array.isArray(b.generated)) ? b.generated : []);
@@ -123,6 +134,7 @@ function validateManifest(m) {
     need(typeof s.label === 'string' && s.label.length > 0, `setting '${s.key}' needs a label`);
     need(typeof s.secret === 'boolean' && typeof s.required === 'boolean', `setting '${s.key}' needs "secret" and "required"`);
     need(!(s.secret && s.default !== undefined), `setting '${s.key}' is secret and may not have a default value in the manifest`);
+    need(s.file === undefined || (s.file === true && s.secret === true), `setting '${s.key}': "file" is only for a secret that is read from a file`);
     need(ids.has(s.service), `setting '${s.key}' names service '${s.service}', which is not a service`);
   }
   return p;

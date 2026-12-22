@@ -100,3 +100,20 @@ node .\Others\distribution\manager\orkest-manager.js install `
   --dir $installDir
 ```
 Paste the fresh access code **only at the prompt**. Save the OpenBao unseal keys when shown once.
+
+## InstaBox: images per customer
+1. The Access Board sends an order (client, technologies, sign-in, memory, deployment model) to the license server, which passes it to `builder/`.
+2. The builder makes images for that one client, with a new version each time, pushes them to the internal registry and writes `/data/orkest-releases/clients/<client id>/<release>.json`.
+3. One day after the customer's activation the license server deletes that client's images through the internal registry, and the builder frees the disk space. Images stay while a code with a free seat needs them, and an image another release uses always stays. To install again later, build again in the Access Board; the same access code then works.
+
+Settings to add before starting this version:
+- `ls.env` and `builder.env`: the same `ORKEST_BUILDER_TOKEN` (32 characters or more). Neither service starts without it.
+- `builder.env`: `ORKEST_BASE_IMAGE` pinned by digest, and `ORKEST_UV_IMAGE` pinned by digest for Pega. Remove `ORKEST_AGENT_PACKAGE` to use the version pinned in the source, and remove an old `ORKEST_PUBLIC_PINS` (Temporal is now 1.11.0).
+- `mkdir -p /data/orkest-builder/output /data/orkest-builder/state`
+- Rebuild all images of the stack (`docker compose up -d --build`): the registry image has the new clean-up command.
+
+Optional: `ORKEST_LICENSE_LEASE_DAYS` (7), `ORKEST_BUILD_STEP_MINUTES` (30), `ORKEST_BUILD_TOTAL_MINUTES` (120).
+
+The builder never clears Docker's shared build cache, because other services on the same computer use it too. Look at it with `docker system df`.
+
+Tests: `node --test builder/test/builder.test.js` (set `ORKEST_REPO_DIR` if the main source is somewhere else).

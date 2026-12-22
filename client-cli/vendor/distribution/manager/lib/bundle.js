@@ -101,6 +101,8 @@ class Bundle {
   constructor(manager) { this.m = manager; }
   dir(...p) { return path.join(this.m.stateDir, 'bundle', ...p); }
   isOn(manifest) { return !!manifest.bundle; }
+  /** The bundled secret store is part of this install (it is not when Studio uses the customer's own cloud secret service). */
+  hasVault(manifest) { return !!manifest.bundle && manifest.services.some((s) => s.id === 'openbao'); }
 
   /** Adds every secret the manifest says the manager makes, keeping the ones already in `.env` (an install that is repeated must not change a database password). */
   ensureSecrets(manifest, values) {
@@ -119,8 +121,9 @@ class Bundle {
   render(manifest, firstUser) {
     const b = manifest.bundle;
     writeFile(this.dir('studio', 'auth.local.json'), json(authLocalJson(b)));
-    writeFile(this.dir('studio', 'openbao.local.json'), json(openbaoLocalJson(b)));
     writeFile(this.dir('keycloak', 'import', `${b.realm}-realm.json`), json(realmJson(b, this.checkUserName(firstUser))));
+    if (!this.hasVault(manifest)) return;
+    writeFile(this.dir('studio', 'openbao.local.json'), json(openbaoLocalJson(b)));
     writeFile(this.dir('openbao', 'config.hcl'), fs.readFileSync(path.join(ASSETS, 'openbao', 'config.hcl'), 'utf-8').replace(/\r\n/g, '\n'));
     writeFile(this.dir('openbao', 'bootstrap.sh'), fs.readFileSync(path.join(ASSETS, 'openbao', 'bootstrap.sh'), 'utf-8').replace(/\r\n/g, '\n'));
     for (const f of fs.readdirSync(path.join(ASSETS, 'openbao', 'policies'))) writeFile(this.dir('openbao', 'policies', f), fs.readFileSync(path.join(ASSETS, 'openbao', 'policies', f), 'utf-8').replace(/\r\n/g, '\n'));
@@ -206,7 +209,7 @@ class Bundle {
   async unseal(manifest, { keys } = {}) {
     const b = manifest.bundle;
     const s = await this.vaultState();
-    if (!s) throw new Error('The secret store (OpenBao) is not answering. Is the product running? Try: orkest-manager status');
+    if (!s) throw new Error('The secret store (OpenBao) is not answering. Is the product running? Start it with: ' + this.m.cmd('start'));
     if (!s.initialized) throw new Error('The secret store was never set up. Run install first.');
     if (!s.sealed) { this.m.ui.say('The secret store is already open.'); return { unsealed: false, open: true }; }
     const given = [...(keys || [])];

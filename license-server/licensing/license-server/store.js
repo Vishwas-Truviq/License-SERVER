@@ -105,6 +105,19 @@ class Store {
     return code && this.codeStatus(code) !== 'revoked' && Date.parse(code.expiresAt) > this.now() ? code : null;
   }
 
+  // --- removal of the vendor's image copies (image-cleanup.js decides; this only remembers) -------------------------
+  removal(key) { return (this.state.imageRemovals || {})[key] || null; }
+  scheduleRemoval(key, dueAt) {
+    this.state.imageRemovals ||= {};
+    this.state.imageRemovals[key] = { status: 'scheduled', dueAt };
+    this.#save();
+  }
+  markRemoval(key, status) {
+    this.state.imageRemovals ||= {};
+    this.state.imageRemovals[key] = { dueAt: new Date(this.now()).toISOString(), ...this.state.imageRemovals[key], status, at: new Date(this.now()).toISOString() };
+    this.#save();
+  }
+
   // --- audit ----------------------------------------------------------------------------------------------------
   #readLastAudit() {
     if (!fs.existsSync(this.auditFile)) return { seq: 0, hash: '0'.repeat(64) };

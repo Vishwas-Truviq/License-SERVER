@@ -13,6 +13,7 @@
  * Networks: `default` (has a route out), `internal` (none; agent and the egress proxy), `backend` (none; postgres, keycloak, openbao, Studio, the edge).
  * Nothing but the two loopback ports of Studio's container is published, and the agent is never on `backend`.
  */
+const AGENTS = require('./agents.json').agents;
 const GENERATED = ['POSTGRES_PASSWORD', 'ORKEST_FIRST_USER_PASSWORD'];
 const HARD = { dropAllCapabilities: true, noNewPrivileges: true };
 
@@ -157,13 +158,39 @@ function bundleServices(p, images, { keycloak = true, openbao = true } = {}) {
   return services;
 }
 
+/** What Studio needs to use the customer's own cloud secret service. Empty access details mean: use the role of the machine this runs on. */
+const setting = (key, label, extra = {}) => ({ key, label, secret: false, required: false, service: 'studio', ...extra });
+const PREFIX = setting('ORKEST_SECRETS_PREFIX', 'First part of the name of every secret Orkest-AI makes there', { default: 'orkest' });
+const CLOUD_SECRETS = {
+  'aws-secrets-manager': [
+    setting('ORKEST_AWS_REGION', 'AWS region of your Secrets Manager (for example eu-west-1)', { required: true }),
+    setting('ORKEST_AWS_ACCESS_KEY_ID', 'AWS access key ID (press Enter to use the role of this machine)'),
+    setting('ORKEST_AWS_SECRET_ACCESS_KEY', 'AWS secret access key (press Enter to use the role of this machine)', { secret: true }),
+    PREFIX,
+  ],
+  'azure-key-vault': [
+    setting('ORKEST_AZURE_VAULT_URL', 'Address of your Azure Key Vault (for example https://your-vault.vault.azure.net)', { required: true }),
+    setting('ORKEST_AZURE_TENANT_ID', 'Azure tenant ID (press Enter to use the managed identity of this machine)'),
+    setting('ORKEST_AZURE_CLIENT_ID', 'Azure application (client) ID (press Enter to use the managed identity of this machine)'),
+    setting('ORKEST_AZURE_CLIENT_SECRET', 'Azure client secret (press Enter to use the managed identity of this machine)', { secret: true }),
+    PREFIX,
+  ],
+  'gcp-secret-manager': [
+    setting('ORKEST_GCP_PROJECT', 'Google Cloud project ID', { required: true }),
+    setting('ORKEST_GCP_CREDENTIALS', 'Path of your Google service account key file (press Enter to use the service account of this machine)', { secret: true, file: true }),
+    PREFIX,
+  ],
+};
+
 /** The fixed edition plus the bundle; `edition.bundle === false` leaves it alone (a test edition, or one that is given an outside sign-in later). */
 function applyBundle(edition, fragment, providers = { auth: 'keycloak', secrets: 'openbao', memory: 'local' }) {
   if (edition.bundle === false) return edition;
   const needsKeycloak = (providers.auth || 'keycloak') === 'keycloak';
   const needsOpenBao = (providers.secrets || 'openbao') === 'openbao';
   const p = fragment.params;
+  const cloud = CLOUD_SECRETS[providers.secrets] || [];
   const e = JSON.parse(JSON.stringify(edition));
+  e.settings = [...(e.settings || []), ...cloud];
   const studio = e.services.find((s) => s.id === 'studio');
   if (!studio) throw new Error(`edition '${e.id}' has no studio service, so it cannot be bundled`);
   const agent = e.services.find((s) => s.id === 'agent');
@@ -183,15 +210,19 @@ function applyBundle(edition, fragment, providers = { auth: 'keycloak', secrets:
       ? {
           ORKEST_AGENT_RUNNER_ADDRESS: 'agent:7070',
           ORKEST_RUNNER_TOKEN_FILE: '/run/secrets/orkest_runner_token',
-          ORKEST_AGENT_RUNNER_AGENT: 'claude',
+          ORKEST_AGENT_RUNNER_AGENTS: '${ORKEST_AGENTS}',
+          ORKEST_AGENT_ROUTES_PORT: '4110',
+          ORKEST_CHECKS_ADDRESS: 'checks:7071',
+          ORKEST_CHECKS_TOKEN_FILE: '/run/secrets/orkest_checks_token',
           ORKEST_APPROVAL_PUBLIC_DIR: '/data/approval-public',
           PROJECTS_DIR: '/data/projects',
         }
       : {}),
+    ...Object.fromEntries(cloud.map((s) => [s.key, `\${${s.key}}`])),
   };
   const studioNetworks = ['default'];
   if (needsKeycloak || needsOpenBao) studioNetworks.push('backend');
-  if (agent) studioNetworks.push('agent');
+  if (agent) studioNetworks.push('agent', 'checks');
   studio.networks = studioNetworks;
   studio.volumes = add(
     studio.volumes,
@@ -206,7 +237,7 @@ function applyBundle(edition, fragment, providers = { auth: 'keycloak', secrets:
     ...(needsOpenBao
       ? [{ path: 'bundle/studio/openbao.local.json', target: '/app/modules/providers/secrets/openbao/configuration/openbao.local.json', readOnly: true }]
       : []),
-    ...(agent ? [{ path: 'runner-token', target: '/run/secrets/orkest_runner_token', readOnly: true }] : []),
+    ...(agent ? [{ path: 'runner-token', target: '/run/secrets/orkest_runner_token', readOnly: true }, { path: 'checks-token', target: '/run/secrets/orkest_checks_token', readOnly: true }] : []),
   );
   studio.dependsOn = add(
     studio.dependsOn,
@@ -219,17 +250,45 @@ function applyBundle(edition, fragment, providers = { auth: 'keycloak', secrets:
       ...(agent.env || {}),
       ANTHROPIC_API_KEY: '${MODEL_API_KEY}',
       ORKEST_RUNNER_TOKEN_FILE: '/run/secrets/orkest_runner_token',
+      ORKEST_RUNNER_AGENTS: '${ORKEST_AGENTS}',
+      ORKEST_STUDIO_AGENT_ADDRESS: 'studio:4110',
     };
     agent.volumes = add(
       agent.volumes,
       { name: 'orkest-approval-public', target: '/etc/orkest-studio', readOnly: true },
-      { name: 'orkest-agent-home', target: '/home/agent/.claude' },
+      { name: 'orkest-agent-home', target: '/home/agent', secret: true },
     );
     agent.binds = add(agent.binds, {
       path: 'runner-token',
       target: '/run/secrets/orkest_runner_token',
       readOnly: true,
     });
+    // The same image, a second container: the checks Studio signs run here, never beside Studio's key and never with a model key.
+    e.services.push({
+      id: 'checks',
+      kind: 'app',
+      source: agent.source,
+      image: agent.image,
+      command: ['node', '/app/agent-runner/checks-server.js'],
+      networks: ['internal', 'checks'],
+      env: { HTTPS_PROXY: 'http://egress-proxy:3128', ORKEST_CHECKS_PORT: '7071', ORKEST_CHECKS_TOKEN_FILE: '/run/secrets/orkest_checks_token' },
+      volumes: [
+        ...(agent.volumes || []).filter((v) => v.name === 'orkest-projects'),
+        { name: 'orkest-checks-home', target: '/home/agent' },
+      ],
+      binds: [{ path: 'checks-token', target: '/run/secrets/orkest_checks_token', readOnly: true }],
+      dependsOn: ['egress-proxy'],
+      hardening: { readOnlyRoot: true, ...HARD },
+    });
+    const proxy = e.services.find((s) => s.id === 'egress-proxy');
+    if (proxy) proxy.env = { ...proxy.env, ORKEST_ALLOWLIST: `${proxy.env.ORKEST_ALLOWLIST.split(',').filter((h) => h !== 'api.anthropic.com').join(',')},repo.maven.apache.org,repo1.maven.org,${'${ORKEST_AGENT_HOSTS}'}` };
+    // Signed with the rest of the manifest: which addresses each agent needs and how a person signs in to it.
+    e.agents = AGENTS;
+    e.settings = [
+      { key: 'ORKEST_AGENTS', label: `Which coding agents do you use? One or more of: ${Object.keys(AGENTS).join(', ')} (separate with commas)`, secret: false, required: true, default: 'claude', service: 'agent' },
+      { key: 'ORKEST_AGENT_HOSTS', label: 'Addresses the chosen coding agents need', secret: false, required: false, derived: 'agent-hosts', service: 'agent' },
+      ...(e.settings || []).map((s) => (s.key === 'MODEL_API_KEY' ? { ...s, label: 'Anthropic API key for Claude Code (press Enter to sign in with an account later instead)', required: false, forAgent: 'claude' } : s)),
+    ];
   }
   const extraServices = bundleServices(p, fragment.images, { keycloak: needsKeycloak, openbao: needsOpenBao });
   e.services = [...e.services, ...extraServices];

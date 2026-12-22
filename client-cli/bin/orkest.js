@@ -14,19 +14,30 @@ const path = require('node:path');
 const readline = require('node:readline');
 const { Manager, DEFAULT_SERVER_URL, DEFAULT_PUBLIC_KEY_FILE } = require('../index.js');
 
-const VERSION = '0.1.0';
+const VERSION = require('../package.json').version;
+/** Options that take no value, so the word after one is never swallowed. */
+const SWITCHES = new Set(['yes', 'include-secrets', 'recover', 'help']);
 
 function parseFlags(argv) {
-  const flags = {};
+  const flags = { set: {}, port: {} };
   const rest = [];
+  const put = (name, value) => {
+    if (name === 'set' || name === 'port') {
+      const m = /^([A-Za-z0-9_-]+)=([\s\S]*)$/.exec(value === true ? '' : value);
+      if (!m || (name === 'port' && !/^\d+$/.test(m[2]))) throw new Error(name === 'set' ? '--set must look like KEY=value' : '--port must look like studio=4101');
+      flags[name][m[1]] = name === 'port' ? Number(m[2]) : m[2];
+    } else flags[name] = value;
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
-    if (a.startsWith('--')) {
+    if (a === '-y') flags.yes = true;
+    else if (a === '-h') flags.help = true;
+    else if (a.startsWith('--')) {
       const eq = a.indexOf('=');
-      if (eq > 0) flags[a.slice(2, eq)] = a.slice(eq + 1);
-      else if (a === '--yes' || a === '-y') flags.yes = true;
-      else if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) flags[a.slice(2)] = argv[++i];
-      else flags[a.slice(2)] = true;
+      if (eq > 0) put(a.slice(2, eq), a.slice(eq + 1));
+      else if (SWITCHES.has(a.slice(2))) flags[a.slice(2)] = true;
+      else if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) put(a.slice(2), argv[++i]);
+      else put(a.slice(2), true);
     } else {
       rest.push(a);
     }
@@ -59,17 +70,27 @@ function realDocker(args, { input, env } = {}) {
   });
 }
 
+/** Docker on the person's own terminal: only for a coding agent's sign-in, which this program does not read. */
+function interactiveDocker(args) {
+  return new Promise((resolve) => {
+    const child = spawn('docker', args, { shell: false, stdio: 'inherit' });
+    child.on('error', () => resolve({ code: 127 }));
+    child.on('close', (code) => resolve({ code }));
+  });
+}
+
 const realNet = {
   async postJson(url, body) {
     const r = await fetch(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(60000),
     });
     return { status: r.status, body: await r.json().catch(() => null) };
   },
   async getStatus(url) {
-    const r = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    const r = await fetch(url, { signal: AbortSignal.timeout(url.startsWith('http://127.0.0.1') ? 5000 : 20000) });
     return r.status;
   },
   portFree: (port, host) =>
@@ -82,7 +103,12 @@ const realNet = {
 
 function terminalUi() {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  const question = (q) => new Promise((r) => rl.question(q, r));
+  // Without a keyboard (a script, or input that ended) every question takes its default instead of failing.
+  let ended = false;
+  let pending = null;
+  rl.on('SIGINT', () => process.exit(130));
+  rl.on('close', () => { ended = true; if (pending) pending(''); });
+  const question = (q) => new Promise((r) => { if (ended) return r(''); pending = r; rl.question(q, (a) => { pending = null; r(a); }); });
   return {
     say: (t) => console.log(t),
     ask: async (q, { default: d = '', choices } = {}) => {
@@ -103,25 +129,25 @@ function terminalUi() {
         console.log(`\n${label} (input hidden while typing/pasting — press Enter when done):`);
         const orig = rl._writeToOutput;
         rl._writeToOutput = () => {};
-        rl.question('', (a) => {
+        question('').then((a) => {
           rl._writeToOutput = orig;
           console.log('[received]');
           resolve(a);
         });
       }),
+    pause: () => rl.pause(),
+    resume: () => rl.resume(),
     close: () => rl.close(),
   };
 }
 
 function openBrowser(url) {
+  // A missing program is reported by an event, not an exception: without the listener a server with no desktop would crash here.
+  const start = (file, args) => spawn(file, args, { detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
   try {
-    if (process.platform === 'win32') {
-      spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' }).unref();
-    } else if (process.platform === 'darwin') {
-      spawn('open', [url], { detached: true, stdio: 'ignore' }).unref();
-    } else {
-      spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
-    }
+    if (process.platform === 'win32') start('rundll32', ['url.dll,FileProtocolHandler', url]);
+    else if (process.platform === 'darwin') start('open', [url]);
+    else start('xdg-open', [url]);
     return true;
   } catch {
     return false;
@@ -152,14 +178,14 @@ function fetchProofLink(installDir) {
   return link.includes('#open=') ? link : null;
 }
 
-function showOpenLink(installDir, ui) {
+function showOpenLink(installDir, ui, port = 4100) {
   const link = fetchProofLink(installDir);
   if (link) {
     ui.say(`\nOpening Orkest-AI Studio:\n  ${link}\n`);
     openBrowser(link);
     return link;
   }
-  ui.say('\nStudio is running at http://127.0.0.1:4100');
+  ui.say('\nStudio is running at http://127.0.0.1:' + port);
   ui.say('Run `orkest open` anytime to generate a fresh one-time sign-in link.');
   return null;
 }
@@ -169,21 +195,28 @@ function printHelp() {
     'Orkest-AI CLI (@truviq/orkest)',
     '',
     'Usage:',
-    '  orkest install [--dir <folder>] [--server <url>] [--server-key <pem>] [--yes]',
-    '  orkest open    [--dir <folder>]',
-    '  orkest start   [--dir <folder>]',
-    '  orkest status  [--dir <folder>]',
-    '  orkest unseal  [--dir <folder>]',
-    '  orkest update  [--dir <folder>]',
-    '  orkest backup  [--dir <folder>] [--to <folder>]',
-    '  orkest restore [--dir <folder>] [--from <folder>]',
-    '  orkest check',
+    '  orkest check                        is this computer ready?',
+    '  orkest install                      asks for your access code, downloads and starts Orkest-AI',
+    '  orkest agents                       which coding agents are on, and who is signed in',
+    '  orkest connect <agent>              sign in to a coding agent (claude, codex, opencode, cursor, kiro, devin, antigravity)',
+    '  orkest disconnect <agent>           sign out of it',
+    '  orkest open                         opens Studio in your browser',
+    '  orkest start | stop                 start again after a restart (asks for two unseal keys), or stop',
+    '  orkest status',
+    '  orkest unseal                       opens the secret store with your unseal keys',
+    '  orkest configure [--set KEY=value]  change your settings',
+    '  orkest update                       install a newer version, or renew the license, with a new access code',
+    '  orkest rollback [--to <release>]    go back to an earlier version',
+    '  orkest backup  [--to <folder>] [--include-secrets]',
+    '  orkest restore --from <folder> | --recover',
+    '',
+    'Options: --dir <folder> (default: Orkest-AI in your home folder), --yes, --port studio=4101 (install only)',
   ].join('\n'));
 }
 
 async function main() {
-  const { cmd, flags } = parseFlags(process.argv.slice(2));
-  if (cmd === 'help' || cmd === '--help' || cmd === '-h') {
+  const { cmd, args, flags } = parseFlags(process.argv.slice(2));
+  if (cmd === 'help' || flags.help) {
     printHelp();
     return;
   }
@@ -203,7 +236,13 @@ async function main() {
       serverUrl,
       serverKeyPem,
       managerVersion: VERSION,
+      commandName: 'orkest',
+      interactive: (dockerArgs) => {
+        ui.pause();
+        return interactiveDocker(dockerArgs).finally(() => ui.resume());
+      },
     });
+    const studioPort = () => (manager.readState()?.ports || {}).studio || 4100;
 
     if (cmd === 'check') {
       const r = await manager.check();
@@ -213,16 +252,28 @@ async function main() {
     }
 
     if (cmd === 'open') {
-      const link = showOpenLink(installDir, ui);
+      if (!manager.readState()) throw new Error(`No installation found in ${installDir}. Run: orkest install`);
+      const link = showOpenLink(installDir, ui, studioPort());
       if (!link) process.exitCode = 1;
       return;
     }
 
     if (cmd === 'start') {
-      await manager.unseal();
-      showOpenLink(installDir, ui);
+      if ((await manager.start()).sealed) await manager.unseal();
+      showOpenLink(installDir, ui, studioPort());
       return;
     }
+
+    if (cmd === 'stop') return void (await manager.stop());
+    if (cmd === 'agents') return void (await manager.agents());
+    if (cmd === 'connect' || cmd === 'disconnect') {
+      if (!args[0]) throw new Error(`Name the coding agent, for example: orkest ${cmd} claude`);
+      if (cmd === 'disconnect') await manager.disconnect(args[0]);
+      else if (!(await manager.connect(args[0], { assumeYes: !!flags.yes })).connected) process.exitCode = 1;
+      return;
+    }
+    if (cmd === 'configure') return void (await manager.configure({ givenSettings: flags.set }));
+    if (cmd === 'rollback') return void (await manager.rollback({ to: flags.to, assumeYes: !!flags.yes }));
 
     if (cmd === 'install') {
       ui.say('\nOrkest-AI Studio Installer');
@@ -230,12 +281,16 @@ async function main() {
       if (!serverKeyPem) {
         throw new Error(`Verification public key not found: ${serverKeyFile}`);
       }
-      await manager.install({
+      const result = await manager.install({
         code: typeof flags.code === 'string' ? flags.code.trim() : undefined,
         assumeYes: !!flags.yes,
+        givenSettings: flags.set,
+        ports: flags.port,
         firstUser: typeof flags['first-user'] === 'string' ? flags['first-user'] : undefined,
       });
-      showOpenLink(installDir, ui);
+      if (!result.installed) return;
+      await manager.agents();
+      showOpenLink(installDir, ui, studioPort());
       return;
     }
 
@@ -267,7 +322,12 @@ async function main() {
     }
 
     if (cmd === 'restore') {
-      if (!flags.from) throw new Error('--from <backup folder> is needed.');
+      if (flags.recover) {
+        const r = await manager.recoverRestore();
+        ui.say(r.recovered ? `Recovered: the interrupted restore is now '${r.phase}'.` : 'No interrupted restore was found.');
+        return;
+      }
+      if (typeof flags.from !== 'string') throw new Error('--from <backup folder> is needed.');
       await manager.restore({ from: flags.from, assumeYes: !!flags.yes });
       return;
     }

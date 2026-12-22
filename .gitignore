@@ -1,5 +1,6 @@
 # Never commit private keys, tokens, credentials, or local state
 *.pem
+!client-cli/keys/signing-public.pem
 *.key
 *.txt
 *.env
