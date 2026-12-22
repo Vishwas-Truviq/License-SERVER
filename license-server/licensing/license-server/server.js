@@ -28,6 +28,7 @@ const { Store } = require('./store.js');
 const { TokenIssuer } = require('./registry-token.js');
 const { RateLimiter } = require('./rate-limit.js');
 const { ImageCleanup, CLIENT_ID } = require('./image-cleanup.js');
+const { RecordsBackup } = require('./backup.js');
 const { editionForCapabilities } = require('../contract/capabilities.js');
 
 const json = (res, status, body, headers = {}) => {
@@ -293,22 +294,7 @@ function createServer(config) {
     return { status: reply.status, data: await reply.json().catch(() => ({ error: 'The image builder gave an answer that cannot be read.' })) };
   }
 
-  async function boardCall(operation, body) {
-    const endpoint = new URL('/api/v1/internal/distribution/' + operation, boardUrl);
-    let reply;
-    try {
-      reply = await fetch(endpoint, {
-        method: 'POST',
-        headers: { authorization: 'Bearer ' + config.boardToken, 'content-type': 'application/json' },
-        body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(10000),
-      });
-    } catch {
-      throw Object.assign(new Error('Access Board is unavailable. Retry later.'), { status: 503 });
-    }
-    if (reply.status === 403) throw Object.assign(new Error('this access code is not valid'), { status: 403 });
-    if (!reply.ok) throw Object.assign(new Error('Access Board is unavailable. Retry later.'), { status: 503 });
-    return reply.json();
-  }
+  const boardCall = (operation, body) => boardRequest(config, operation, body);
 
   /** A provider may be sold only when its own module.json marks it customer-selectable (never a test double, placeholder or unqualified adapter). */
   function customerProviders(providers) {
@@ -636,7 +622,30 @@ function createServer(config) {
   server.store = store;
   server.issuer = issuer;
   server.cleanup = cleanup;
+  server.backup = boardUrl ? new RecordsBackup({ store, send: (copy) => boardRequest(config, 'backup', copy, 60e3) }) : null;
   return server;
+}
+
+/** One call to the Access Board with this server's service token. */
+async function boardRequest({ boardUrl, boardToken }, operation, body, timeoutMs = 10000) {
+  const unavailable = () => Object.assign(new Error('Access Board is unavailable. Retry later.'), { status: 503 });
+  let reply;
+  try {
+    reply = await fetch(new URL('/api/v1/internal/distribution/' + operation, boardUrl), {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + boardToken, 'content-type': 'application/json' },
+      body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch {
+    throw unavailable();
+  }
+  if (reply.status === 403) throw Object.assign(new Error('this access code is not valid'), { status: 403 });
+  if (!reply.ok && operation.startsWith('backup')) {
+    const { detail } = await reply.json().catch(() => ({}));
+    throw Object.assign(new Error(typeof detail === 'string' ? detail : `The Access Board answered ${reply.status}.`), { status: reply.status });
+  }
+  if (!reply.ok) throw unavailable();
+  return reply.json();
 }
 
 function configFromEnv(env = process.env) {
@@ -682,6 +691,7 @@ if (require.main === module) {
       setTimeout(sweep, 60e3).unref();
       setInterval(sweep, 15 * 60e3).unref();
     }
+    server.backup?.start();
     server.listen(port, bind, () =>
       console.log(`orkest access server listening on ${bind}:${port} (use a TLS reverse proxy in front of it)`),
     );
@@ -691,4 +701,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { createServer, configFromEnv };
+module.exports = { createServer, configFromEnv, boardRequest };

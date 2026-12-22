@@ -22,6 +22,7 @@ class Store {
     this.auditFile = path.join(dir, 'audit.jsonl');
     this.state = fs.existsSync(this.stateFile) ? JSON.parse(fs.readFileSync(this.stateFile, 'utf-8')) : { clients: [], codes: [], pullSecrets: [] };
     this.lastAudit = this.#readLastAudit();
+    this.onChange = () => {}; // backup.js listens here
   }
 
   hash(secret) { return crypto.createHmac('sha256', this.pepper).update(secret).digest('hex'); }
@@ -30,6 +31,13 @@ class Store {
     const tmp = `${this.stateFile}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(this.state, null, 1), { mode: 0o600 });
     fs.renameSync(tmp, this.stateFile);
+    this.onChange();
+  }
+
+  /** Everything worth keeping if this disk is lost. Pull secrets are left out: they live for an hour. */
+  snapshot() {
+    const { pullSecrets, ...state } = this.state;
+    return { seq: this.lastAudit.seq, state, audit: fs.existsSync(this.auditFile) ? fs.readFileSync(this.auditFile, 'utf-8') : '' };
   }
 
   // --- clients -------------------------------------------------------------------------------------------------
@@ -132,6 +140,7 @@ class Store {
     entry.hash = crypto.createHash('sha256').update(canonicalize(entry)).digest('hex');
     fs.appendFileSync(this.auditFile, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
     this.lastAudit = { seq: entry.seq, hash: entry.hash };
+    this.onChange();
   }
   readAudit(limit = 200) {
     if (!fs.existsSync(this.auditFile)) return [];

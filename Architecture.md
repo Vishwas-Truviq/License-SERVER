@@ -95,7 +95,7 @@ flowchart LR
 - `/data/orkest-src/` — clean copy of `Orkest_AI-Test` (excludes `.run-logs/`, `node_modules/`, `.venv/`, `.git/`)
 - `/data/orkest-registry/` — shared OCI Registry v3 storage (used by both `orkest-registry` and `orkest-registry-push`)
 - `/data/orkest-releases/` — live release JSONs (`<edition>.json`), mounted `:rw` into `orkest-builder` at `/src/Orkest_AI-Test/licensing/releases` and `:ro` into `orkest-license-server` at `/var/data/orkest-releases`
-- `/data/orkest-access/` — License Server persistent state & audit log
+- `/data/orkest-access/` — License Server persistent state & audit log. A copy goes to the Access Board's database (`license_server_backups`, the 30 newest) shortly after every change
 - `/data/orkest-downloads/` — holds `orkest-cli.tgz` served at `/download/orkest-cli.tgz`
 
 ---

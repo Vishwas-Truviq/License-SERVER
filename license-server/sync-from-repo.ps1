@@ -33,7 +33,7 @@ Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'licensing\contract') -File |
 # 3. licensing/license-server runtime files (skip tests, make-keys.js, any keys/data)
 $serverDst = Join-Path $targetLicensing 'license-server'
 New-Item -ItemType Directory -Force -Path $serverDst | Out-Null
-foreach ($name in @('server.js', 'store.js', 'image-cleanup.js', 'registry-token.js', 'rate-limit.js', 'dashboard.html')) {
+foreach ($name in @('server.js', 'store.js', 'image-cleanup.js', 'backup.js', 'restore-backup.js', 'registry-token.js', 'rate-limit.js', 'dashboard.html')) {
   Copy-Item -LiteralPath (Join-Path $RepoRoot "licensing\license-server\$name") -Destination (Join-Path $serverDst $name)
 }
 

@@ -22,6 +22,8 @@ const { buildCompose, composeProject, envKeys, envText, parseEnv, imageRef } = r
 const { Bundle } = require('./bundle.js');
 
 const STATE_DIR = '.orkest';
+/** What the hosting answers for a machine that sleeps or is just waking up. */
+const ASLEEP = new Set([409, 502, 503, 504]);
 /** Journal phases after which nothing is left to recover. */
 const RESTORE_DONE = new Set(['complete', 'rolled-back']);
 /** A restore that failed before the cutover is settled once its own failure handler has finished (it records `cleaned`). */
@@ -190,7 +192,11 @@ class Manager {
     let freeGb = null;
     try { fs.mkdirSync(this.dir, { recursive: true }); const st = fs.statfsSync(this.dir); freeGb = Math.floor((st.bavail * st.bsize) / 1073741824); } catch { /* unknown */ }
     add('Free disk space', freeGb === null || freeGb >= this.minFreeGb, freeGb === null ? 'could not be measured' : `${freeGb} GB free (need ${this.minFreeGb})`, 'Free some disk space or choose another folder with --dir.');
-    if (this.serverUrl) { const st = await this.net.getStatus(`${this.serverUrl}/healthz`).catch(() => 0); add('Truviq access server', st === 200, st === 200 ? 'reachable' : 'not reachable', 'Check your network, proxy and the --server address.'); }
+    if (this.serverUrl) {
+      const st = await this.waitForServer(checks.every((c) => c.ok) ? {} : { tries: 1 }); // no long wait when something else must be fixed first anyway
+      add('Truviq access server', st === 200, st === 200 ? 'reachable' : ASLEEP.has(st) ? 'did not wake up' : 'not reachable',
+        ASLEEP.has(st) ? 'Wait 20 minutes and run the same command again.' : 'Check your network, proxy and the --server address.');
+    }
     if (manifest) {
       for (const s of manifest.services) for (const p of s.ports || []) {
         const free = await this.net.portFree(p.host, p.bind);
@@ -205,6 +211,7 @@ class Manager {
   // ---------------------------------------------------------------------------------------------------------------- redeem
   /** Exchanges the access code for a verified manifest and pull access. Sends nothing but the code, the manager version and a machine id. */
   async redeem(code, machineId) {
+    if (ASLEEP.has(await this.waitForServer())) throw new Error('The Truviq server did not wake up. Nothing was changed. Wait 20 minutes and run the same command again.');
     const res = await this.net.postJson(`${this.serverUrl}/v1/redeem`, { code, managerVersion: this.managerVersion, machine: machineId, renewal: true });
     if (res.status === 429) throw new Error('The access server asked you to slow down. Wait a minute and try again.');
     if (res.status === 403) throw new Error('This access code is not valid (wrong, expired, revoked or used up). Ask Truviq for a new one.');
@@ -212,6 +219,18 @@ class Manager {
     if (res.status !== 200) throw new Error(`The access server answered ${res.status}: ${(res.body && res.body.error) || 'no reason given'}`);
     const manifest = verifyEnvelope(res.body.envelope, this.serverKeyPem, this.now());
     return { manifest, envelope: res.body.envelope, registry: res.body.registry, renewal: res.body.renewal && typeof res.body.renewal.token === 'string' ? res.body.renewal : null };
+  }
+  /**
+   * The access server sleeps when nobody uses it, and the first request wakes it up. This asks its health page until it answers, so the access code is
+   * sent only once, to a server that is awake. A computer without internet is not kept waiting. Returns the last status (0 when there was no answer).
+   */
+  async waitForServer({ tries = 60, everyMs = 10000 } = {}) {
+    for (let i = 1; ; i += 1) {
+      const status = await this.net.getStatus(`${this.serverUrl}/healthz`).catch((e) => (e && e.name === 'TimeoutError' ? 503 : 0));
+      if (!ASLEEP.has(status) || i >= tries) return status;
+      if (i === 1) this.ui.say('The Truviq server is asleep and is waking up. This can take a few minutes; please leave this window open.');
+      await this.sleep(everyMs);
+    }
   }
   async getCode(given) {
     const code = given || process.env.ORKEST_ACCESS_CODE || (await this.ui.secret('Access code: '));

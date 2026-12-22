@@ -47,6 +47,17 @@ In Render Dashboard -> **New -> Blueprint**, connect the private repo created in
 
 Verify `https://<license-server>/healthz` returns `{"ok":true}`.
 
+**InstaBox sleeps when nobody uses it, on purpose.** Opening the Access Board or running `orkest install` / `orkest update` wakes it up. Do not point an uptime monitor at it.
+
+**If the InstaBox disk is lost:** set the machine up again with the same keys and `pepper.txt` (your own offline copy; they are in no backup), leave `/data/orkest-access` empty, and run in `/data/orkest-deploy/instabox`:
+
+```bash
+docker compose run --rm --no-deps license-server node /app/licensing/license-server/restore-backup.js
+docker compose up -d
+```
+
+Customer images are not in the backup: build them again in the Access Board.
+
 ### 4. Build & push your first edition (example: `camunda8-only`)
 ```powershell
 Set-Location 'C:\Users\DELL\Downloads\Orkest_AI-Modularized\Orkest_AI-Test'
