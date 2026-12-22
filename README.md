@@ -1,4 +1,6 @@
-# Orkest-AI Vendor Deploy Bundle (Render Pilot)
+# Orkest-AI Vendor Deploy Bundle
+
+The license server, the registries and the builder run on **InstaBox** with `instabox/compose.yaml`. The Access Board runs on Vercel and Render. See [Architecture.md](Architecture.md) for the whole picture.
 
 Self-contained deployment folder kept **outside** `Orkest_AI-Test` so the source repository stays clean.
 **Never commit** `*.pem`, `*.key`, `*.txt`, `htpasswd`, `jwks.json`, or `.env*` to git (already blocked by `.gitignore`).
@@ -6,9 +8,27 @@ Self-contained deployment folder kept **outside** `Orkest_AI-Test` so the source
 ## Folder layout
 - `license-server/` — Dockerfile + `sync-from-repo.ps1` (copies only non-secret runtime files from `Orkest_AI-Test`)
 - `registry/` — CNCF Distribution (`registry:3`) Dockerfile + `entrypoint.sh` (`pull` vs `push` mode) + `export-jwks.js`
-- `render.yaml` — Render Blueprint (`orkest-license-server` + `orkest-registry`, paid Starter tier + persistent disks)
+- `builder/` — builds the images of one client when the Access Board orders them
+- `client-cli/` — the `orkest` command customers install
+- `instabox/compose.yaml` — the live setup
+- `render.yaml` — older alternative, not in use: Render Blueprint (`orkest-license-server` + `orkest-registry`, paid Starter tier + persistent disks)
 
-## End-to-End Live Runbook
+## InstaBox: sleep and recovery
+
+**InstaBox sleeps when nobody uses it, on purpose.** Opening the Access Board or running `orkest install` / `orkest update` wakes it up. Do not point an uptime monitor at it.
+
+**If the InstaBox disk is lost:** set the machine up again with the same keys and `pepper.txt` (your own offline copy; they are in no backup), leave `/data/orkest-access` empty, and run in `/data/orkest-deploy/instabox`:
+
+```bash
+docker compose run --rm --no-deps license-server node /app/licensing/license-server/restore-backup.js
+docker compose up -d
+```
+
+Customer images are not in the backup: build them again in the Access Board.
+
+## Older alternative: everything on Render
+
+Not in use. Steps 1 and 6 also describe the keys and the Access Board settings that InstaBox needs.
 
 ### 1. Prepare secrets locally (never commit or paste in chat)
 Your keys live in `C:\Users\DELL\orkest-vendor-keys\`:
@@ -47,17 +67,6 @@ In Render Dashboard -> **New -> Blueprint**, connect the private repo created in
 
 Verify `https://<license-server>/healthz` returns `{"ok":true}`.
 
-**InstaBox sleeps when nobody uses it, on purpose.** Opening the Access Board or running `orkest install` / `orkest update` wakes it up. Do not point an uptime monitor at it.
-
-**If the InstaBox disk is lost:** set the machine up again with the same keys and `pepper.txt` (your own offline copy; they are in no backup), leave `/data/orkest-access` empty, and run in `/data/orkest-deploy/instabox`:
-
-```bash
-docker compose run --rm --no-deps license-server node /app/licensing/license-server/restore-backup.js
-docker compose up -d
-```
-
-Customer images are not in the backup: build them again in the Access Board.
-
 ### 4. Build & push your first edition (example: `camunda8-only`)
 ```powershell
 Set-Location 'C:\Users\DELL\Downloads\Orkest_AI-Modularized\Orkest_AI-Test'
@@ -92,7 +101,7 @@ When ready, replace `--dry-run yes` with `--push yes`.
 3. Commit and push **only** that release JSON to your private deploy repo so Render redeploys `orkest-license-server` with the real digests.
 
 ### 6. Connect Access Board on Render + Supabase
-1. Confirm `supabase/migrations/0004_release_profiles.sql` is applied in Supabase.
+1. Confirm that all files in `supabase/migrations/` (0001 to 0006) are applied in Supabase, in order.
 2. In Render -> **Access Board API -> Environment**, add:
    - `DISTRIBUTION_SERVICE_URL` = `https://<license-server-domain>`
    - `DISTRIBUTION_SERVICE_TOKEN` = exact same value as `board-token.txt` / `ORKEST_ACCESS_BOARD_TOKEN`
@@ -101,14 +110,8 @@ When ready, replace `--dry-run yes` with `--push yes`.
 
 ### 7. Run the real customer install on your PC
 ```powershell
-Set-Location 'C:\Users\DELL\Downloads\Orkest_AI-Modularized\Orkest_AI-Test'
-$keysDir = Join-Path $env:USERPROFILE 'orkest-vendor-keys'
-$installDir = Join-Path $env:USERPROFILE 'Orkest-AI-Pilot'
-
-node .\Others\distribution\manager\orkest-manager.js install `
-  --server 'https://<license-server-domain>' `
-  --server-key "$keysDir\signing-public.pem" `
-  --dir $installDir
+npm install -g https://8443-agrjopigjr2uwkyto6s7l5hd6u.instabox.tech/download/orkest-cli.tgz
+orkest install
 ```
 Paste the fresh access code **only at the prompt**. Save the OpenBao unseal keys when shown once.
 
